@@ -1,0 +1,409 @@
+diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
+new file mode 100644
+index 0000000..1b76474
+--- /dev/null
++++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
+@@ -0,0 +1,155 @@
++import { init } from "@/assets/data";
++import { parseClipboard } from "@/parser";
++import { createPresets } from "@/web/price-check/filters/create-presets";
++import { createTradeRequest } from "@/web/price-check/trade/pathofexile-trade";
++import { createTestCreateOptions } from "@specs/helper";
++import { HighDamageRareItem } from "@specs/Parser/items";
++import { setupTests } from "@specs/vitest.setup";
++import { describe, expect, it } from "vitest";
++import { ItemCategory } from "@/parser/meta";
++import { ItemRarity } from "@/parser/ParsedItem";
++import { recommendTradeFilters } from "@/web/price-check/filters/recommend-trade-filters";
++import type { StatFilter } from "@/web/price-check/filters/interfaces";
++import { makeTradeSearchLink } from "@/web/price-check/trade/trade-search-link";
++
++function candidate(id: string, value = 1, hidden?: string) {
++  const roll: StatFilter["roll"] = {
++    value,
++    min: value,
++    max: undefined,
++    default: { min: value, max: value },
++    dp: false,
++    isNegated: false,
++  };
++  return { tradeId: [id], roll, hidden };
++}
++
++describe("trade filter recommendations", () => {
++  it.each([
++    [ItemCategory.Crossbow, ["item.physical_dps", "item.reload_time"]],
++    [
++      ItemCategory.Trap,
++      ["explicit.stat_239953100", "implicit.stat_4001105802"],
++    ],
++    [ItemCategory.Buckler, ["item.evasion_rating", "item.block"]],
++    [ItemCategory.TowerShield, ["item.armour", "item.block"]],
++    [ItemCategory.CrestShield, ["item.energy_shield", "item.block"]],
++  ])("recommends useful visible filters for %s", (category, ids) => {
++    const stats = [...ids.map((id) => candidate(id)), candidate("item.crit")];
++    const before = structuredClone(stats);
++    expect(
++      recommendTradeFilters(category, ItemRarity.Rare, false, stats),
++    ).toEqual([true, true, false]);
++    expect(stats).toEqual(before);
++  });
++
++  it("ignores hidden, absent and invalid rolls", () => {
++    const stats = [
++      candidate("item.physical_dps", 400, "hidden"),
++      candidate("item.physical_dps", 0),
++      candidate("item.physical_dps", NaN),
++      { tradeId: ["item.physical_dps"], roll: undefined },
++      candidate("item.reload_time", 0.9),
++    ];
++    expect(
++      recommendTradeFilters(
++        ItemCategory.Crossbow,
++        ItemRarity.Rare,
++        false,
++        stats,
++      ),
++    ).toEqual([false, false, false, false, true]);
++  });
++
++  it("offers nothing for unsupported or unidentified items", () => {
++    const stats = [candidate("item.block")];
++    expect(
++      recommendTradeFilters(ItemCategory.Focus, ItemRarity.Rare, false, stats),
++    ).toEqual([]);
++    expect(
++      recommendTradeFilters(
++        ItemCategory.Buckler,
++        ItemRarity.Unique,
++        false,
++        stats,
++      ),
++    ).toEqual([]);
++    expect(
++      recommendTradeFilters(ItemCategory.Buckler, ItemRarity.Rare, true, stats),
++    ).toEqual([]);
++    expect(
++      recommendTradeFilters(
++        ItemCategory.Crossbow,
++        ItemRarity.Rare,
++        false,
++        stats,
++      ),
++    ).toEqual([]);
++  });
++});
++
++describe("browser trade search link", () => {
++  it.each(["available", "securable", "online"])(
++    "preserves the query for %s listings",
++    (option) => {
++      const request = {
++        query: {
++          status: { option },
++          name: "ทดสอบ & +1 # 💎",
++          stats: [{ type: "and" }],
++        },
++        sort: { price: "asc" },
++      };
++      const url = new URL(
++        makeTradeSearchLink("th.pathofexile.com", "ลีก / #1", request),
++      );
++      expect(url.hostname).toBe("th.pathofexile.com");
++      expect(decodeURIComponent(url.pathname)).toBe(
++        "/trade2/search/poe2/ลีก / #1",
++      );
++      expect(JSON.parse(url.searchParams.get("q")!)).toEqual(request);
++      expect(url.hash).toBe("");
++    },
++  );
++});
++
++it("carries recommendations from a parsed crossbow into the official trade link", async () => {
++  setupTests();
++  await init("en");
++  const item = parseClipboard(HighDamageRareItem.rawText)._unsafeUnwrap();
++  const league = "Conquerors of Wraeclast";
++  const { presets, active } = createPresets(item, {
++    ...createTestCreateOptions(),
++    league,
++    listingType: "securable",
++  });
++  const { filters, stats } = presets.find((preset) => preset.id === active)!;
++  const selected = recommendTradeFilters(
++    item.category,
++    item.rarity,
++    false,
++    stats,
++  );
++  stats.forEach((stat, index) => {
++    stat.disabled = !selected[index];
++  });
++  const request = createTradeRequest(filters, stats, item);
++  const link = new URL(
++    makeTradeSearchLink("www.pathofexile.com", league, request),
++  );
++  const query = JSON.parse(link.searchParams.get("q")!).query;
++  expect(decodeURIComponent(link.pathname)).toBe(
++    `/trade2/search/poe2/${league}`,
++  );
++  expect(query.status.option).toBe("securable");
++  expect(query.filters.equipment_filters.filters.pdps.min).toBeGreaterThan(0);
++  expect(
++    query.filters.equipment_filters.filters.reload_time.max,
++  ).toBeGreaterThan(0);
++  expect(query.stats[0].filters).not.toHaveLength(0);
++  expect(
++    query.stats[0].filters.every(
++      (filter: { disabled?: boolean }) => filter.disabled,
++    ),
++  ).toBe(true);
++});
+diff --git a/renderer/src/web/price-check/CheckedItem.vue b/renderer/src/web/price-check/CheckedItem.vue
+index b8d51ae..2ff372a 100644
+--- a/renderer/src/web/price-check/CheckedItem.vue
++++ b/renderer/src/web/price-check/CheckedItem.vue
+@@ -11,8 +11,20 @@
+       :item="item"
+       :presets="presets"
+       @preset="selectPreset"
+-      @submit="doSearch = true"
++      @submit="submitSearch"
+     />
++    <div
++      v-if="recommendation.length"
++      class="mb-2 flex flex-wrap items-center gap-2"
++    >
++      <button class="btn" type="button" @click="applyRecommendation">
++        {{ isThai ? "เลือกตัวกรองแนะนำ" : "Select suggested filters" }}
++      </button>
++      <span v-if="item.unknownModifiers.length" class="text-orange-400">
++        {{ isThai ? "ม็อดที่ยังอ่านไม่ได้" : "Unrecognized modifiers" }}
++        ({{ item.unknownModifiers.length }})
++      </span>
++    </div>
+     <trade-listing
+       v-if="tradeAPI === 'trade' && doSearch"
+       ref="tradeService"
+@@ -28,8 +40,14 @@
+     />
+     <div v-if="!doSearch" class="flex items-center justify-between">
+       <div class="flex w-40" @mouseenter="handleSearchMouseenter">
+-        <button class="btn" @click="doSearch = true" style="min-width: 5rem">
+-          {{ t("Search") }}
++        <button class="btn" @click="submitSearch" style="min-width: 5rem">
++          {{
++            manualSearch
++              ? isThai
++                ? "เปิดเว็บเทรด"
++                : "Open trade site"
++              : t("Search")
++          }}
+         </button>
+       </div>
+       <div class="flex flex-row gap-1">
+@@ -83,6 +101,8 @@ import TradeListing from "./trade/TradeListing.vue";
+ import TradeBulk from "./trade/TradeBulk.vue";
+ import TradeLinks from "./trade/TradeLinks.vue";
+ import { apiToSatisfySearch, getTradeEndpoint } from "./trade/common";
++import { recommendTradeFilters } from "./filters/recommend-trade-filters";
++import { makeTradeSearchLink } from "./trade/trade-search-link";
+ import PriceTrend from "./trends/PriceTrend.vue";
+ import FiltersBlock from "./filters/FiltersBlock.vue";
+ import { createPresets } from "./filters/create-presets";
+@@ -147,6 +167,41 @@ export default defineComponent({
+         )!.stats,
+     );
+     const doSearch = ref(false);
++    const manualSearch = ref(false);
++    const isThai = computed(() => AppConfig().language === "th");
++    const recommendation = computed(() =>
++      recommendTradeFilters(
++        props.item.category,
++        props.item.rarity,
++        Boolean(props.item.isUnidentified),
++        itemStats.value,
++      ),
++    );
++
++    function applyRecommendation() {
++      if (!recommendation.value.length) return;
++      manualSearch.value = true;
++      doSearch.value = false;
++      itemStats.value.forEach((stat, index) => {
++        stat.disabled = !recommendation.value[index];
++      });
++    }
++
++    function submitSearch() {
++      if (manualSearch.value) {
++        window.open(makeTradeLink());
++        return;
++      }
++      doSearch.value = true;
++    }
++
++    function makeTradeLink() {
++      return makeTradeSearchLink(
++        getTradeEndpoint(),
++        itemFilters.value.trade.league,
++        createTradeRequest(itemFilters.value, itemStats.value, props.item),
++      );
++    }
+     const tradeAPI = ref<"trade" | "bulk">("bulk");
+ 
+     // TradeListing.vue OR TradeBulk.vue
+@@ -157,6 +212,7 @@ export default defineComponent({
+     watch(
+       () => props.item,
+       (item, prevItem) => {
++        manualSearch.value = false;
+         performance.mark("checked-item-item-changed");
+         const prevCurrency =
+           presets.value != null ? itemFilters.value.trade.currency : null;
+@@ -256,7 +312,7 @@ export default defineComponent({
+         const cTrade = curr[1];
+         const pTrade = prev[1];
+ 
+-        if (cItem === pItem && cTrade !== pTrade) {
++        if (!manualSearch.value && cItem === pItem && cTrade !== pTrade) {
+           nextTick(() => {
+             doSearch.value = true;
+           });
+@@ -274,6 +330,7 @@ export default defineComponent({
+     });
+ 
+     function handleSearchMouseenter(e: MouseEvent) {
++      if (manualSearch.value) return;
+       if (
+         (filtersComponent.value.$el as HTMLElement).contains(
+           e.relatedTarget as HTMLElement,
+@@ -354,9 +411,12 @@ export default defineComponent({
+       selectPreset(id: string) {
+         presets.value.active = id;
+       },
+-      makeTradeLink() {
+-        return `https://${getTradeEndpoint()}/trade2/search/poe2/${itemFilters.value.trade.league}?q=${JSON.stringify(createTradeRequest(itemFilters.value, itemStats.value, props.item))}`;
+-      },
++      makeTradeLink,
++      isThai,
++      recommendation,
++      manualSearch,
++      applyRecommendation,
++      submitSearch,
+       showItemCheck: computed(() => widget.value.showItemCheck),
+     };
+   },
+diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
+new file mode 100644
+index 0000000..72235db
+--- /dev/null
++++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
+@@ -0,0 +1,65 @@
++import { ItemCategory } from "@/parser/meta";
++import { ItemRarity } from "@/parser/ParsedItem";
++import type { StatFilter } from "./interfaces";
++
++const SHIELD_IDS = [
++  "item.armour",
++  "item.evasion_rating",
++  "item.energy_shield",
++  "item.block",
++];
++const CROSSBOW_IDS = [
++  "item.physical_dps",
++  "item.reload_time",
++  "implicit.stat_1823942939",
++  "explicit.stat_1823942939",
++  "fractured.stat_1823942939",
++  "desecrated.stat_1823942939",
++  "crafted.stat_1823942939",
++];
++const TRAP_IDS = [
++  "explicit.stat_239953100",
++  "fractured.stat_239953100",
++  "desecrated.stat_239953100",
++  "implicit.stat_4001105802",
++  "explicit.stat_4001105802",
++  "desecrated.stat_4001105802",
++];
++
++type Candidate = Pick<StatFilter, "tradeId" | "hidden" | "roll">;
++
++export function recommendTradeFilters(
++  category: ItemCategory | undefined,
++  rarity: ItemRarity | undefined,
++  unidentified: boolean,
++  stats: readonly Candidate[],
++): boolean[] {
++  if (rarity !== ItemRarity.Rare || unidentified) return [];
++
++  let ids: string[];
++  switch (category) {
++    case ItemCategory.Crossbow:
++      ids = CROSSBOW_IDS;
++      break;
++    case ItemCategory.Trap:
++      ids = TRAP_IDS;
++      break;
++    case ItemCategory.Buckler:
++    case ItemCategory.TowerShield:
++    case ItemCategory.CrestShield:
++      ids = SHIELD_IDS;
++      break;
++    default:
++      return [];
++  }
++
++  const selected = stats.map(
++    (stat) =>
++      !stat.hidden &&
++      stat.roll != null &&
++      Number.isFinite(stat.roll.value) &&
++      stat.roll.value > 0 &&
++      stat.tradeId.some((id) => ids.includes(id)),
++  );
++  return selected.some(Boolean) ? selected : [];
++}
+diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
+index 13ed91b..ebecec3 100644
+--- a/renderer/src/web/price-check/trade/TradeListing.vue
++++ b/renderer/src/web/price-check/trade/TradeListing.vue
+@@ -135,6 +135,7 @@ import {
+ import { useI18nNs } from "@/web/i18n";
+ import UiPopover from "@/web/ui/Popover.vue";
+ import UiErrorBox from "@/web/ui/UiErrorBox.vue";
++import { makeTradeSearchLink } from "./trade-search-link";
+ import { createTradeRequest } from "./pathofexile-trade";
+ import { getTradeEndpoint } from "./common";
+ import { AppConfig } from "@/web/Config";
+@@ -199,7 +200,11 @@ export default defineComponent({
+     function makeTradeLink() {
+       return searchResult.value
+         ? `https://${getTradeEndpoint()}/trade2/search/poe2/${props.filters.trade.league}/${searchResult.value.id}`
+-        : `https://${getTradeEndpoint()}/trade2/search/poe2/${props.filters.trade.league}?q=${JSON.stringify(createTradeRequest(props.filters, props.stats, props.item))}`;
++        : makeTradeSearchLink(
++            getTradeEndpoint(),
++            props.filters.trade.league,
++            createTradeRequest(props.filters, props.stats, props.item),
++          );
+     }
+ 
+     // Shift Key Detection
+diff --git a/renderer/src/web/price-check/trade/trade-search-link.ts b/renderer/src/web/price-check/trade/trade-search-link.ts
+new file mode 100644
+index 0000000..56c1e79
+--- /dev/null
++++ b/renderer/src/web/price-check/trade/trade-search-link.ts
+@@ -0,0 +1,11 @@
++export function makeTradeSearchLink(
++  host: string,
++  league: string,
++  request: object,
++): string {
++  const url = new URL(
++    `https://${host}/trade2/search/poe2/${encodeURIComponent(league)}`,
++  );
++  url.searchParams.set("q", JSON.stringify(request));
++  return url.toString();
++}

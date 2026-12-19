@@ -117,6 +117,130 @@ index b0b5cca..11be902 100644
 +    ).toBe(true);
 +  });
 +});
+diff --git a/renderer/specs/web/price-check/craft-advice.test.ts b/renderer/specs/web/price-check/craft-advice.test.ts
+new file mode 100644
+index 0000000..feb0b0f
+--- /dev/null
++++ b/renderer/specs/web/price-check/craft-advice.test.ts
+@@ -0,0 +1,118 @@
++import { beforeAll, describe, expect, it } from "vitest";
++import { init } from "@/assets/data";
++import { ItemCategory, ItemRarity } from "@/parser";
++import { ModifierType } from "@/parser/modifiers";
++import {
++  createParsedStat,
++  createTestItem,
++  createTestStatFilter,
++} from "@specs/helper";
++import { setupTests } from "@specs/vitest.setup";
++import {
++  getCraftAdvice,
++  getCraftMargin,
++} from "@/web/price-check/craft/craft-advice";
++
++beforeAll(async () => {
++  setupTests();
++  await init("en");
++});
++
++const rareRing = () => ({
++  ...createTestItem(),
++  category: ItemCategory.Ring,
++  rarity: ItemRarity.Rare,
++});
++
++function mod(generation: "prefix" | "suffix", type = ModifierType.Explicit) {
++  return {
++    info: { type, generation, tier: 2, tags: [] },
++    stats: [createParsedStat("# to maximum Life", 60)],
++  };
++}
++
++describe("craft or sell advice", () => {
++  it("does not suggest standard crafting on restricted gear", () => {
++    for (const state of [
++      { isCorrupted: {} },
++      { isMirrored: true },
++      { isSanctified: true },
++    ]) {
++      expect(getCraftAdvice({ ...rareRing(), ...state }, [])?.kind).toBe(
++        "restricted",
++      );
++    }
++  });
++
++  it("withholds slot totals when modifiers are incomplete", () => {
++    const item = rareRing();
++    expect(
++      getCraftAdvice(
++        {
++          ...item,
++          unknownModifiers: [{ type: ModifierType.Explicit, text: "unknown" }],
++        },
++        [],
++      )?.kind,
++    ).toBe("incomplete");
++    expect(
++      getCraftAdvice(
++        {
++          ...item,
++          newMods: [
++            {
++              ...mod("prefix"),
++              info: { type: ModifierType.Explicit, tags: [] },
++            },
++          ],
++        },
++        [],
++      )?.kind,
++    ).toBe("incomplete");
++  });
++
++  it("uses the existing slot limits and identifies a fractured roll", () => {
++    const fractured = mod("prefix", ModifierType.Fractured);
++    const item = {
++      ...rareRing(),
++      newMods: [fractured, mod("suffix"), mod("suffix")],
++    };
++    const filter = {
++      ...createTestStatFilter(),
++      text: "+60 maximum Life",
++      sources: [{ modifier: fractured, stat: fractured.stats[0] }],
++    };
++    expect(getCraftAdvice(item, [filter])).toMatchObject({
++      kind: "gear",
++      openPrefixes: 2,
++      openSuffixes: 1,
++      fractured: ["+60 maximum Life"],
++      strongMods: 3,
++    });
++  });
++
++  it("reports a full item and uses the jewel slot limit", () => {
++    const item = {
++      ...rareRing(),
++      newMods: [mod("prefix"), mod("prefix"), mod("suffix"), mod("suffix")],
++    };
++    expect(
++      getCraftAdvice({ ...item, category: ItemCategory.Jewel }, []),
++    ).toMatchObject({
++      kind: "gear",
++      openPrefixes: 0,
++      openSuffixes: 0,
++    });
++    expect(
++      getCraftAdvice({ ...item, rarity: ItemRarity.Normal, newMods: [] }, [])
++        ?.kind,
++    ).toBe("base");
++  });
++
++  it("calculates only the margin given the user's prices and budget", () => {
++    expect(getCraftMargin(4, 10, 2)).toBe(4);
++    expect(getCraftMargin(4, 5, 3)).toBe(-2);
++    expect(getCraftMargin(4, NaN, 3)).toBeUndefined();
++    expect(getCraftMargin(4, 7, -1)).toBeUndefined();
++  });
++});
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
 index 0000000..7de2adc
@@ -1105,10 +1229,10 @@ index c62fc5e..39ed2ab 100644
    alwaysShowTier: boolean;
    coreCurrency: "exalted" | "chaos";
 diff --git a/renderer/src/web/price-check/CheckedItem.vue b/renderer/src/web/price-check/CheckedItem.vue
-index b8d51ae..3d49fb1 100644
+index b8d51ae..34949dc 100644
 --- a/renderer/src/web/price-check/CheckedItem.vue
 +++ b/renderer/src/web/price-check/CheckedItem.vue
-@@ -13,9 +13,24 @@
+@@ -13,9 +13,25 @@
        @preset="selectPreset"
        @submit="doSearch = true"
      />
@@ -1126,6 +1250,7 @@ index b8d51ae..3d49fb1 100644
 +        ({{ item.unknownModifiers.length }})
 +      </span>
 +    </div>
++    <craft-advice :item="item" :stats="itemStats" :thai="isThai" />
      <trade-listing
        v-if="tradeAPI === 'trade' && doSearch"
        ref="tradeService"
@@ -1133,7 +1258,12 @@ index b8d51ae..3d49fb1 100644
        :filters="itemFilters"
        :stats="itemStats"
        :item="item"
-@@ -83,6 +98,12 @@ import TradeListing from "./trade/TradeListing.vue";
+@@ -79,10 +95,17 @@ import {
+ } from "vue";
+ import { useI18n } from "vue-i18n";
+ import { ItemRarity, ItemCategory, ParsedItem } from "@/parser";
++import CraftAdvice from "./craft/CraftAdvice.vue";
+ import TradeListing from "./trade/TradeListing.vue";
  import TradeBulk from "./trade/TradeBulk.vue";
  import TradeLinks from "./trade/TradeLinks.vue";
  import { apiToSatisfySearch, getTradeEndpoint } from "./trade/common";
@@ -1146,7 +1276,7 @@ index b8d51ae..3d49fb1 100644
  import PriceTrend from "./trends/PriceTrend.vue";
  import FiltersBlock from "./filters/FiltersBlock.vue";
  import { createPresets } from "./filters/create-presets";
-@@ -94,9 +115,10 @@ import {
+@@ -94,9 +117,10 @@ import {
    CATEGORY_TO_TRADE_ID,
    createTradeRequest,
  } from "./trade/pathofexile-trade";
@@ -1158,7 +1288,15 @@ index b8d51ae..3d49fb1 100644
  import { useLeagues } from "@/web/background/Leagues";
  import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
  import ItemCheckLinks from "../item-check/ItemCheckLinks.vue";
-@@ -132,6 +154,7 @@ export default defineComponent({
+@@ -110,6 +134,7 @@ export default defineComponent({
+   components: {
+     PricePrediction,
+     TradeListing,
++    CraftAdvice,
+     TradeBulk,
+     TradeLinks,
+     PriceTrend,
+@@ -132,6 +157,7 @@ export default defineComponent({
    setup(props, ctx) {
      const widget = computed(() => AppConfig<PriceCheckWidget>("price-check")!);
      const leagues = useLeagues();
@@ -1166,7 +1304,7 @@ index b8d51ae..3d49fb1 100644
  
      const presets = ref<{ active: string; presets: FilterPreset[] }>(null!);
      const itemFilters = computed(
-@@ -147,6 +170,67 @@ export default defineComponent({
+@@ -147,6 +173,67 @@ export default defineComponent({
          )!.stats,
      );
      const doSearch = ref(false);
@@ -1234,7 +1372,7 @@ index b8d51ae..3d49fb1 100644
      const tradeAPI = ref<"trade" | "bulk">("bulk");
  
      // TradeListing.vue OR TradeBulk.vue
-@@ -157,6 +241,8 @@ export default defineComponent({
+@@ -157,6 +244,8 @@ export default defineComponent({
      watch(
        () => props.item,
        (item, prevItem) => {
@@ -1243,7 +1381,7 @@ index b8d51ae..3d49fb1 100644
          performance.mark("checked-item-item-changed");
          const prevCurrency =
            presets.value != null ? itemFilters.value.trade.currency : null;
-@@ -206,6 +292,16 @@ export default defineComponent({
+@@ -206,6 +295,16 @@ export default defineComponent({
          if (tradeAPI.value === "bulk") {
            itemFilters.value.trade.listingType = "online";
          }
@@ -1260,7 +1398,7 @@ index b8d51ae..3d49fb1 100644
          performance.mark("checked-item-switch-item-end");
        },
        { immediate: true, deep: true },
-@@ -224,7 +320,7 @@ export default defineComponent({
+@@ -224,7 +323,7 @@ export default defineComponent({
  
          // NOTE: child `trade-xxx` component renders/receives props on nextTick
          nextTick(() => {
@@ -1269,7 +1407,7 @@ index b8d51ae..3d49fb1 100644
              tradeService.value.execSearch();
            }
          });
-@@ -256,7 +352,7 @@ export default defineComponent({
+@@ -256,7 +355,7 @@ export default defineComponent({
          const cTrade = curr[1];
          const pTrade = prev[1];
  
@@ -1278,7 +1416,7 @@ index b8d51ae..3d49fb1 100644
            nextTick(() => {
              doSearch.value = true;
            });
-@@ -274,6 +370,7 @@ export default defineComponent({
+@@ -274,6 +373,7 @@ export default defineComponent({
      });
  
      function handleSearchMouseenter(e: MouseEvent) {
@@ -1286,7 +1424,7 @@ index b8d51ae..3d49fb1 100644
        if (
          (filtersComponent.value.$el as HTMLElement).contains(
            e.relatedTarget as HTMLElement,
-@@ -353,10 +450,13 @@ export default defineComponent({
+@@ -353,10 +453,13 @@ export default defineComponent({
        ),
        selectPreset(id: string) {
          presets.value.active = id;
@@ -1303,8 +1441,313 @@ index b8d51ae..3d49fb1 100644
        showItemCheck: computed(() => widget.value.showItemCheck),
      };
    },
+diff --git a/renderer/src/web/price-check/craft/CraftAdvice.vue b/renderer/src/web/price-check/craft/CraftAdvice.vue
+new file mode 100644
+index 0000000..ff3418b
+--- /dev/null
++++ b/renderer/src/web/price-check/craft/CraftAdvice.vue
+@@ -0,0 +1,176 @@
++<template>
++  <details
++    v-if="advice"
++    :key="item.rawText"
++    class="mb-2 rounded bg-gray-800 px-2 py-1 text-xs"
++  >
++    <summary class="cursor-pointer">
++      {{ thai ? "แนวทางคราฟต์ก่อนขาย" : "Craft or sell" }}
++    </summary>
++    <p class="mt-1">{{ message }}</p>
++    <template v-if="advice.kind === 'gear' || advice.kind === 'base'">
++      <p v-if="advice.kind === 'gear'" class="mt-1 text-gray-400">
++        {{ thai ? "ช่องว่าง" : "Open slots" }} · Prefix
++        {{ advice.openPrefixes }} · Suffix {{ advice.openSuffixes }}
++      </p>
++      <p v-if="advice.fractured.length" class="mt-1 text-gray-400">
++        {{ thai ? "ม็อดแตกร้าว" : "Fractured rolls" }} ·
++        {{ advice.fractured.join(" / ") }}
++      </p>
++      <p
++        v-else-if="advice.strongMods || advice.exceptional"
++        class="mt-1 text-gray-400"
++      >
++        {{ facts }}
++      </p>
++      <p class="mt-1">
++        {{
++          thai
++            ? "ใช้ราคาของเทียบในลีกเดียวกันและหน่วยเดียวกัน"
++            : "Use comparable prices from the same league and in the same currency."
++        }}
++      </p>
++      <div class="mt-1 flex flex-wrap gap-2">
++        <label v-for="field in fields" :key="field.id">
++          {{ thai ? field.th : field.en }}
++          <input
++            v-model="prices[field.id]"
++            class="w-14 rounded bg-gray-900 px-1"
++            type="number"
++            min="0"
++            step="any"
++          />
++        </label>
++      </div>
++      <p v-if="margin !== undefined" class="mt-1">
++        {{ thai ? "ส่วนต่างถ้าคราฟต์สำเร็จตามเป้า" : "Margin if the craft succeeds" }}
++        {{ formatMargin(margin) }}
++      </p>
++      <p class="mt-1 text-gray-400">
++        {{
++          thai
++            ? "ราคาประกาศและงบที่กรอกยังไม่รวมโอกาสพลาด"
++            : "Asking prices and entered budget do not account for failed attempts."
++        }}
++      </p>
++      <button class="btn mt-1" type="button" @click="openCoE(item)">
++        {{ thai ? "จำลองใน Craft of Exile" : "Simulate in Craft of Exile" }}
++      </button>
++    </template>
++  </details>
++</template>
++
++<script setup lang="ts">
++import { computed, reactive, watch } from "vue";
++import type { ParsedItem } from "@/parser";
++import { openCoE } from "@/web/item-check/hotkeyable-actions";
++import type { StatFilter } from "../filters/interfaces";
++import { getCraftAdvice, getCraftMargin } from "./craft-advice";
++
++const props = defineProps<{
++  item: ParsedItem;
++  stats: StatFilter[];
++  thai: boolean;
++}>();
++const fields = [
++  { id: "asIs", th: "ขายตอนนี้", en: "As is" },
++  { id: "finished", th: "ราคาของคราฟต์เสร็จ", en: "Finished" },
++  { id: "budget", th: "งบคราฟต์", en: "Budget" },
++] as const;
++const prices = reactive<Record<(typeof fields)[number]["id"], string | number>>(
++  {
++    asIs: "",
++    finished: "",
++    budget: "",
++  },
++);
++watch(
++  () => props.item,
++  () => {
++    for (const field of fields) prices[field.id] = "";
++  },
++);
++const advice = computed(() => getCraftAdvice(props.item, props.stats));
++const margin = computed(() =>
++  fields.some(({ id }) => prices[id] === "")
++    ? undefined
++    : getCraftMargin(
++        Number(prices.asIs),
++        Number(prices.finished),
++        Number(prices.budget),
++      ),
++);
++const formatMargin = (value: number) =>
++  new Intl.NumberFormat(props.thai ? "th" : "en", {
++    maximumFractionDigits: 2,
++    signDisplay: "exceptZero",
++  }).format(value);
++
++const facts = computed(() => {
++  const plan = advice.value;
++  if (!plan || !("strongMods" in plan)) return "";
++  return [
++    plan.strongMods
++      ? props.thai
++        ? `ม็อด T1–T2 ${plan.strongMods} บรรทัด`
++        : `${plan.strongMods} T1–T2 affixes`
++      : "",
++    plan.exceptional
++      ? props.thai
++        ? "มีรูเกินจำนวนปกติของเบส"
++        : "Extra socket capacity"
++      : "",
++  ]
++    .filter(Boolean)
++    .join(" · ");
++});
++
++const message = computed(() => {
++  const plan = advice.value;
++  if (!plan) return "";
++  const th = props.thai;
++  if (plan.kind === "restricted")
++    return th
++      ? "ไอเท็มมีสถานะจำกัดการคราฟต์ทั่วไป เทียบประกาศในสถานะเดียวกันก่อนตั้งขาย"
++      : "Standard crafting is restricted. Compare listings with the same item state.";
++  if (plan.kind === "incomplete")
++    return th
++      ? "ข้อมูลม็อดไม่ครบ กรุณาตรวจช่องว่างและม็อดในเกมก่อนใช้เงินคราฟต์"
++      : "Modifier information is incomplete. Verify affixes in game before spending.";
++  if (plan.kind === "base")
++    return th
++      ? "เทียบราคาเบสที่ ilvl คุณภาพ และจำนวนรูใกล้กันก่อนตัดสินใจคราฟต์"
++      : "Compare bases with similar item level, quality and sockets before crafting.";
++  if (plan.fractured.length)
++    return th
++      ? "เช็กราคาเบสที่มีม็อดแตกร้าวเดียวกันก่อน แล้วเทียบกับของที่คราฟต์เสร็จ"
++      : "Compare the same fracture as a base before pricing the finished craft.";
++  if (!plan.rare)
++    return th
++      ? "ลองจำลองอัปเป็น Rare แล้วเทียบต้นทุนกับราคาขายสภาพเดิม"
++      : "Simulate upgrading to rare and compare the cost with selling as is.";
++  if (!plan.openPrefixes && !plan.openSuffixes)
++    return th
++      ? "ม็อดเต็มแล้ว เทียบราคาขายสภาพเดิมก่อน การเปลี่ยนม็อดอาจเสียค่าที่ดีอยู่"
++      : "Affix slots are full. Compare the as-is price before risking existing rolls.";
++  if (!plan.strongMods)
++    return th
++      ? "มีช่องเติมม็อด แต่ยังไม่พบม็อด T1–T2 ที่ยืนยันจากข้อความไอเท็ม ลองเทียบราคาขายสภาพเดิมก่อน"
++      : "There is room to add a mod, with no verified T1–T2 affix. Check the as-is price first.";
++  const prefix = {
++    attack: th ? "ดาเมจที่เสริมแนวเดิม" : "damage aligned with the weapon",
++    defence: th ? "ค่าป้องกันตามเบส" : "defence matching the base",
++    caster: th
++      ? "ดาเมจหรือเลเวลสกิลตามสาย"
++      : "damage or skill levels for the same build",
++    accessory: th ? "ค่าที่เสริมแนวบิลด์เดิม" : "a roll that supports the same build",
++  }[plan.focus];
++  return plan.openPrefixes
++    ? th
++      ? `ลองจำลองเติม Prefix ด้าน${prefix} แล้วเทียบราคากับต้นทุน`
++      : `Simulate adding a prefix for ${prefix}, then compare the price and cost.`
++    : th
++      ? "ลองจำลองเติม Suffix ที่เกื้อหนุนม็อดเดิม เช่น ต้านทานหรือความเร็วตามประเภทไอเท็ม"
++      : "Simulate a complementary suffix, such as resistance or speed where available.";
++});
++</script>
+diff --git a/renderer/src/web/price-check/craft/craft-advice.ts b/renderer/src/web/price-check/craft/craft-advice.ts
+new file mode 100644
+index 0000000..82f3af5
+--- /dev/null
++++ b/renderer/src/web/price-check/craft/craft-advice.ts
+@@ -0,0 +1,117 @@
++import { ItemCategory, ItemRarity, itemIsModifiable } from "@/parser";
++import type { ParsedItem } from "@/parser";
++import { ARMOUR, MARTIAL_WEAPON, WEAPON } from "@/parser/meta";
++import { EXPLICIT_MOD_TYPES, ModifierType } from "@/parser/modifiers";
++import { itemMaxModifiersBySlot } from "../filters/create-stat-filters";
++import { ItemHasEmptyModifier } from "../filters/interfaces";
++import type { StatFilter } from "../filters/interfaces";
++
++const ACCESSORIES = new Set([
++  ItemCategory.Amulet,
++  ItemCategory.Ring,
++  ItemCategory.Belt,
++  ItemCategory.Quiver,
++  ItemCategory.Jewel,
++]);
++
++export function getCraftAdvice(
++  item: ParsedItem,
++  filters: readonly StatFilter[],
++) {
++  const category = item.category;
++  if (
++    !category ||
++    !item.info.craftable ||
++    (!ARMOUR.has(category) &&
++      !WEAPON.has(category) &&
++      !ACCESSORIES.has(category)) ||
++    (item.rarity !== ItemRarity.Rare &&
++      item.rarity !== ItemRarity.Magic &&
++      item.rarity !== ItemRarity.Normal)
++  )
++    return undefined;
++
++  if (!itemIsModifiable(item)) return { kind: "restricted" } as const;
++  if (item.isUnidentified || item.isVeiled || item.unknownModifiers.length) {
++    return { kind: "incomplete" } as const;
++  }
++
++  const mods = item.newMods.filter((mod) =>
++    EXPLICIT_MOD_TYPES.has(mod.info.type),
++  );
++  if (
++    mods.some(
++      (mod) =>
++        !mod.stats.length ||
++        (mod.info.generation !== "prefix" && mod.info.generation !== "suffix"),
++    )
++  ) {
++    return { kind: "incomplete" } as const;
++  }
++
++  const fractured = filters
++    .filter(
++      (stat) =>
++        !stat.hidden &&
++        stat.sources.some(
++          (source) => source.modifier.info.type === ModifierType.Fractured,
++        ),
++    )
++    .map((stat) => stat.text);
++  const strongMods = mods.filter(
++    (mod) => mod.info.tier === 1 || mod.info.tier === 2,
++  ).length;
++  const exceptional = Boolean(
++    item.augmentSockets &&
++    item.augmentSockets.current > item.augmentSockets.normal,
++  );
++  const reasons = {
++    fractured: [...new Set(fractured)],
++    strongMods,
++    exceptional,
++  };
++
++  if (item.rarity === ItemRarity.Normal)
++    return { kind: "base", ...reasons } as const;
++
++  const capacity = itemMaxModifiersBySlot(item, [...filters]);
++  const prefixes = mods.filter(
++    ({ info }) => info.generation === "prefix",
++  ).length;
++  const suffixes = mods.filter(
++    ({ info }) => info.generation === "suffix",
++  ).length;
++  const openPrefixes = capacity[ItemHasEmptyModifier.Prefix] - prefixes;
++  const openSuffixes = capacity[ItemHasEmptyModifier.Suffix] - suffixes;
++  if (openPrefixes < 0 || openSuffixes < 0)
++    return { kind: "incomplete" } as const;
++
++  const focus = MARTIAL_WEAPON.has(category)
++    ? "attack"
++    : ARMOUR.has(category)
++      ? "defence"
++      : WEAPON.has(category)
++        ? "caster"
++        : "accessory";
++
++  return {
++    kind: "gear",
++    ...reasons,
++    focus,
++    openPrefixes,
++    openSuffixes,
++    rare: item.rarity === ItemRarity.Rare,
++  } as const;
++}
++
++export function getCraftMargin(asIs: number, finished: number, budget: number) {
++  if (
++    ![asIs, finished, budget].every(Number.isFinite) ||
++    asIs <= 0 ||
++    finished <= 0 ||
++    budget < 0
++  )
++    return undefined;
++  const margin = finished - asIs - budget;
++  return Number.isFinite(margin) ? margin : undefined;
++}
 diff --git a/renderer/src/web/price-check/filters/create-stat-filters.ts b/renderer/src/web/price-check/filters/create-stat-filters.ts
-index 0a5e9e0..6679346 100644
+index 0a5e9e0..89e71dd 100644
 --- a/renderer/src/web/price-check/filters/create-stat-filters.ts
 +++ b/renderer/src/web/price-check/filters/create-stat-filters.ts
 @@ -108,7 +108,9 @@ export function createExactStatFilters(
@@ -1365,6 +1808,15 @@ index 0a5e9e0..6679346 100644
      );
      const statsFilteredSources = statsWithAllSources.map((mod) => {
        const filteredSources = mod.sources.filter((source) => {
+@@ -994,7 +999,7 @@ function itemBaseMaxModifiersOfType(
+   }
+   return base;
+ }
+-function itemMaxModifiersBySlot(
++export function itemMaxModifiersBySlot(
+   item: ParsedItem,
+   statsAndRolls: Array<{ statRef: string; roll?: StatFilterRoll }>,
+ ) {
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
 index 0000000..40ebc2a

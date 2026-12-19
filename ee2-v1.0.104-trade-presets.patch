@@ -1,3 +1,21 @@
+diff --git a/renderer/public/data/th/stats.ndjson b/renderer/public/data/th/stats.ndjson
+index 157d8de..d0ce4f2 100644
+--- a/renderer/public/data/th/stats.ndjson
++++ b/renderer/public/data/th/stats.ndjson
+@@ -2685,7 +2685,7 @@
+ {"ref": "Skills reserve 50% less Spirit", "better": 1, "matchers": [{"string": "สกิล สำรองพลังวิญญาณ ลดลง อีก 50%"}], "trade": {"ids": {"explicit": ["explicit.stat_2838161567"]}}, "id": "unique_spirit_reservations_are_halved"}
+ {"ref": "Skills used while Readied have #% increased Area of Effect", "better": 1, "matchers": [{"string": "สกิลที่ใช้งานขณะที่พร้อมรบ มีพื้นที่ส่งผล เพิ่มขึ้น #%"}, {"string": "สกิลที่ใช้งานขณะที่พร้อมรบ มีพื้นที่ส่งผล ลดลง #%", "negate": true}], "trade": {"ids": {"explicit": ["explicit.stat_530097047"], "implicit": ["implicit.stat_530097047"], "desecrated": ["desecrated.stat_530097047"]}}, "id": "skill_area_of_effect_+%_if_used_from_readied"}
+ {"ref": "Skills which Empower an Attack have #% chance to not count that Attack", "better": 1, "matchers": [{"string": "สกิลที่เสริมฤทธิ์ให้กับการโจมตี มีโอกาสไม่นับการโจมตีนั้น #%"}], "trade": {"ids": {"explicit": ["explicit.stat_2538411280"]}}, "id": "chance_for_exerted_attacks_to_not_reduce_count_%"}
+-{"ref": "Skills which Throw Traps have +# Cooldown Use", "better": 1, "matchers": [{"string": "สกิลที่โยนกับดัก เก็บการใช้งานได้ +# ครั้ง"}], "trade": {"ids": {"explicit": ["explicit.stat_4001105802"], "implicit": ["implicit.stat_4001105802"], "desecrated": ["desecrated.stat_4001105802"]}}, "id": "trap_skill_added_cooldown_count"}
++{"ref": "Skills which Throw Traps have +# Cooldown Use", "better": 1, "matchers": [{"string": "สกิลที่โยนกับดัก เก็บการใช้งานได้ +# ครั้ง"}, {"string": "สกิลที่โยนกับดัก เก็บการใช้งานได้ # ครั้ง"}], "trade": {"ids": {"explicit": ["explicit.stat_4001105802"], "implicit": ["implicit.stat_4001105802"], "desecrated": ["desecrated.stat_4001105802"]}}, "id": "trap_skill_added_cooldown_count"}
+ {"ref": "Skills which can be boosted by Elemental Ground Surfaces can\nalso be Boosted by Blood Ground", "better": 1, "matchers": [{"string": "สกิลที่สามารถรับพลังจากพื้นปกคลุมธาตุ\nจะได้รับพลังจากพื้นโลหิตเช่นกัน"}], "trade": {"ids": {"explicit": ["explicit.stat_1094683419"], "fractured": ["fractured.stat_1094683419"]}}, "id": "skills_boosted_by_elemental_ground_effects_can_also_be_boosted_by_blood_ground"}
+ {"ref": "Skills which create Bells have # to Limit", "better": 1, "matchers": [{"string": "สกิลที่สร้างระฆัง มีจำนวนจำกัด #"}], "trade": {"ids": {"explicit": ["explicit.stat_277471322"]}}, "id": "bell_limit_+"}
+ {"ref": "Skills which create Fissures have a #% chance to create an additional Fissure", "better": 1, "matchers": [{"string": "สกิลที่สร้างรอยแยก มีโอกาสสร้าง รอยแยก เพิ่มเติม 1 รอย #%"}], "trade": {"ids": {"explicit": ["explicit.stat_2544540062"], "implicit": ["implicit.stat_2544540062"], "fractured": ["fractured.stat_2544540062"], "desecrated": ["desecrated.stat_2544540062"]}}, "id": "skill_additional_fissure_chance_%"}
+@@ -3091,3 +3091,4 @@
+ {"resolve": {"strat": "trivial-merge"}, "stats": [{"ref": "Parried lasts for an additional # second", "better": 1, "matchers": [{"string": "ดีบัฟ ถูกแพรี่ มีระยะเวลา เพิ่มเติม # วินาที"}], "trade": {"ids": {"implicit": ["implicit.stat_2427429583"]}}, "id": "additional_parry_duration_seconds"}, {"ref": "Parried Debuff lasts for an additional # second", "better": 1, "matchers": [{"string": "ดีบัฟ ถูกแพรี่ มีระยะเวลา เพิ่มเติม # วินาที"}], "trade": {"ids": {"explicit": ["explicit.stat_1156833964"], "implicit": ["implicit.stat_1156833964"]}}, "id": "parry_duration_ms_+"}]}
+ {"resolve": {"strat": "trivial-merge"}, "stats": [{"ref": "Skills have +# to Limit", "better": 1, "matchers": [{"string": "สกิล มีจำนวนจำกัด +#"}], "trade": {"ids": {"explicit": ["explicit.stat_2942704390"]}}, "id": "base_limit_+"}, {"ref": "Storm Skills have +# to Limit", "better": 1, "matchers": [{"string": "สกิลพายุ มีจำนวนจำกัด +#"}], "trade": {"ids": {"explicit": ["explicit.stat_4290456298"]}}, "id": "storm_skill_limit_+"}]}
+ {"resolve": {"strat": "with-ref", "test": ["Sandstorm Visage", "Vestige of Darkness"]}, "stats": [{"ref": "Enemies in your Presence are Blinded", "better": 1, "matchers": [{"string": "ศัตรูในระยะปรากฏกายของคุณ ติดสถานะ ตาบอด"}], "trade": {"ids": {"explicit": ["explicit.stat_1464727508"]}}, "id": "enemies_in_presence_are_blinded"}, {"ref": "Enemies in your Presence are Blinded", "better": 1, "matchers": [{"string": "ศัตรูในระยะปรากฏกายของคุณ ติดสถานะ ตาบอด"}], "trade": {"ids": {"explicit": ["explicit.stat_2080373320"]}}, "id": "enemies_in_presence_are_blinded_by_the_wendigo"}]}
++{"ref": "Grants Skill: Shrapnel Trap", "better": 0, "matchers": [{"string": "ให้สกิล: กับดักสะเก็ดระเบิด"}, {"string": "ให้สกิล: <size:37>{กับดักสะเก็ดระเบิด}"}], "trade": {"ids": null}}
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
 index 0000000..85cdc03
@@ -75,10 +93,10 @@ index 0000000..85cdc03
 +});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..e1a918a
+index 0000000..c75cec5
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,344 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -366,6 +384,77 @@ index 0000000..e1a918a
 +    ).toEqual([true, false, true, true]);
 +  });
 +});
++
++it.each(["กับดักสะเก็ดระเบิด", "<size:37>{กับดักสะเก็ดระเบิด}"])(
++  "keeps the Thai Clockwork Trap searchable with its built-in skill %s",
++  async (skill) => {
++    setupTests();
++    await init("th");
++    const item = parseClipboard(`ชนิดไอเทม: กับดัก
++ความหายาก: แรร์
++Rapture Gear
++Clockwork Trap
++--------
++ความเสียหายกายภาพ: 31-58
++--------
++เลเวลไอเทม: 63
++--------
++ให้สกิล: ${skill}
++--------
++{ ม็อดแฝง }
++สกิลที่โยนกับดัก เก็บการใช้งานได้ +1 ครั้ง
++`)._unsafeUnwrap();
++    expect(item.category).toBe(ItemCategory.Trap);
++    expect(item.unknownModifiers).toEqual([]);
++    expect(
++      item.statsByType.some(
++        ({ stat }) => stat.ref === "Grants Skill: Shrapnel Trap",
++      ),
++    ).toBe(false);
++    const { presets, active } = createPresets(item, createTestCreateOptions());
++    const { filters, stats } = presets.find((preset) => preset.id === active)!;
++    const recommended = recommendTradeFilters(
++      item.category,
++      item.rarity,
++      false,
++      stats,
++    );
++    console.log(
++      item.rarity,
++      item.statsByType.map((m) => [m.stat.ref, m.type]),
++      stats.map((x) => [x.statRef, x.tradeId, x.roll?.value, x.hidden]),
++      recommended,
++    );
++    expect(
++      stats.some(
++        (stat, index) =>
++          recommended[index] &&
++          stat.tradeId.includes("implicit.stat_4001105802"),
++      ),
++    ).toBe(true);
++    stats.forEach((stat, index) => {
++      stat.disabled = !recommended[index];
++    });
++    const request = createTradeRequest(filters, stats, item);
++    expect(request.query.stats[0].filters).toContainEqual(
++      expect.objectContaining({ id: "implicit.stat_4001105802" }),
++    );
++  },
++);
+diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
+index ffb56ee..a313bf1 100644
+--- a/renderer/src/parser/Parser.ts
++++ b/renderer/src/parser/Parser.ts
+@@ -1876,7 +1876,8 @@ export function parseStatsFromMod(
+     if (
+       parsedStat?.stat.ref === "Grants Skill: Parry" ||
+       parsedStat?.stat.ref === "Grants Skill: Raise Shield" ||
+-      parsedStat?.stat.ref === "Grants Skill: Spear Throw"
++      parsedStat?.stat.ref === "Grants Skill: Spear Throw" ||
++      parsedStat?.stat.ref === "Grants Skill: Shrapnel Trap"
+     ) {
+       stat = statIterator.next(true);
+       continue;
 diff --git a/renderer/src/web/overlay/widgets.ts b/renderer/src/web/overlay/widgets.ts
 index c62fc5e..39ed2ab 100644
 --- a/renderer/src/web/overlay/widgets.ts
@@ -577,6 +666,68 @@ index b8d51ae..3d49fb1 100644
        showItemCheck: computed(() => widget.value.showItemCheck),
      };
    },
+diff --git a/renderer/src/web/price-check/filters/create-stat-filters.ts b/renderer/src/web/price-check/filters/create-stat-filters.ts
+index 0a5e9e0..6679346 100644
+--- a/renderer/src/web/price-check/filters/create-stat-filters.ts
++++ b/renderer/src/web/price-check/filters/create-stat-filters.ts
+@@ -108,7 +108,9 @@ export function createExactStatFilters(
+     item,
+     searchInRange,
+     filters: [],
+-    statsByType: statsByType.filter((calc) => keepByType.includes(calc.type)),
++    statsByType: statsByType.filter(
++      (calc) => calc.stat.trade.ids && keepByType.includes(calc.type),
++    ),
+   };
+ 
+   mapProps(ctx);
+@@ -260,18 +262,20 @@ export function initUiModFilters(
+     filters: [],
+     searchInRange:
+       item.rarity === ItemRarity.Normal ? 100 : opts.searchStatRange,
+-    statsByType: item.statsByType.map((calc) => {
+-      if (
+-        (calc.type === ModifierType.Fractured ||
+-          calc.type === ModifierType.Desecrated ||
+-          calc.type === ModifierType.Crafted) &&
+-        calc.stat.trade.ids[ModifierType.Explicit]
+-      ) {
+-        return { ...calc, type: ModifierType.Explicit };
+-      } else {
+-        return calc;
+-      }
+-    }),
++    statsByType: item.statsByType
++      .filter((calc) => calc.stat.trade.ids)
++      .map((calc) => {
++        if (
++          (calc.type === ModifierType.Fractured ||
++            calc.type === ModifierType.Desecrated ||
++            calc.type === ModifierType.Crafted) &&
++          calc.stat.trade.ids[ModifierType.Explicit]
++        ) {
++          return { ...calc, type: ModifierType.Explicit };
++        } else {
++          return calc;
++        }
++      }),
+   };
+ 
+   if (item.info.refName !== "Split Personality") {
+@@ -295,9 +299,10 @@ export function initUiModFilters(
+     // since sources are merged, need to filter out the explicit ones here and
+     const statsWithAllSources = item.statsByType.filter(
+       (mod) =>
+-        mod.type === ModifierType.Fractured ||
+-        mod.type === ModifierType.Desecrated ||
+-        mod.type === ModifierType.Crafted,
++        mod.stat.trade.ids &&
++        (mod.type === ModifierType.Fractured ||
++          mod.type === ModifierType.Desecrated ||
++          mod.type === ModifierType.Crafted),
+     );
+     const statsFilteredSources = statsWithAllSources.map((mod) => {
+       const filteredSources = mod.sources.filter((source) => {
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
 index 0000000..622d42d

@@ -1,9 +1,10 @@
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
-index 0000000..35afad7
+index 0000000..85cdc03
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/market-sample.test.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,69 @@
++import { ItemCategory } from "@/parser/meta";
 +import { describe, expect, it } from "vitest";
 +import {
 +  broadeningCandidate,
@@ -56,12 +57,28 @@ index 0000000..35afad7
 +    expect(broadeningCandidate([keep, { disabled: true }])).toBeUndefined();
 +  });
 +});
++
++it("keeps both trap build requirements when removing a supporting filter", () => {
++  const cooldown = { disabled: false, tradeId: ["implicit.stat_4001105802"] };
++  const levels = { disabled: false, tradeId: ["explicit.stat_239953100"] };
++  const support = {
++    disabled: false,
++    tradeId: ["explicit.stat_1"],
++    statRef: "#% increased Hazard Critical Hit Chance",
++  };
++  expect(
++    broadeningCandidate([support, cooldown, levels], ItemCategory.Trap),
++  ).toBe(support);
++  expect(
++    broadeningCandidate([cooldown, levels], ItemCategory.Trap),
++  ).toBeUndefined();
++});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..4a54750
+index 0000000..e1a918a
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,287 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -291,6 +308,64 @@ index 0000000..4a54750
 +    },
 +  );
 +});
++
++describe("build synergy", () => {
++  function affix(statRef: string, id = "explicit.stat_1") {
++    return { ...candidate(id), statRef };
++  }
++
++  it("takes four complementary boot filters without including filler", () => {
++    const stats = [
++      affix("#% increased Movement Speed"),
++      affix("+# total maximum Life"),
++      affix("#% total Elemental Resistance"),
++      affix("#% increased Rarity of Items found"),
++      affix("# to maximum Mana"),
++    ];
++    expect(
++      recommendTradeFilters(ItemCategory.Boots, ItemRarity.Rare, false, stats),
++    ).toEqual([true, true, true, true, false]);
++  });
++
++  it("adds weapon critical bonus only when the critical chance line is useful", () => {
++    const stats = [
++      candidate("item.total_dps", 86),
++      candidate("item.physical_dps", 81),
++      affix("# to Level of all Attack Skills"),
++      affix("#% to Critical Hit Chance"),
++      affix("#% to Critical Damage Bonus"),
++      affix("#% increased Critical Hit Chance for Spells"),
++    ];
++    expect(
++      recommendTradeFilters(
++        ItemCategory.OneHandedSword,
++        ItemRarity.Rare,
++        false,
++        stats,
++      ),
++    ).toEqual([true, false, true, true, true, false]);
++    expect(
++      recommendTradeFilters(
++        ItemCategory.OneHandedSword,
++        ItemRarity.Rare,
++        false,
++        stats.filter((_, i) => i !== 3),
++      ),
++    ).toEqual([true, false, true, false, false]);
++  });
++
++  it("chooses one amulet skill line plus Spirit and compatible support", () => {
++    const stats = [
++      affix("# to Level of all Trap Skills"),
++      affix("# to Level of all Fire Spell Skills"),
++      candidate("item.spirit", 20),
++      affix("#% total Elemental Resistance"),
++    ];
++    expect(
++      recommendTradeFilters(ItemCategory.Amulet, ItemRarity.Rare, false, stats),
++    ).toEqual([true, false, true, true]);
++  });
++});
 diff --git a/renderer/src/web/overlay/widgets.ts b/renderer/src/web/overlay/widgets.ts
 index c62fc5e..39ed2ab 100644
 --- a/renderer/src/web/overlay/widgets.ts
@@ -304,7 +379,7 @@ index c62fc5e..39ed2ab 100644
    alwaysShowTier: boolean;
    coreCurrency: "exalted" | "chaos";
 diff --git a/renderer/src/web/price-check/CheckedItem.vue b/renderer/src/web/price-check/CheckedItem.vue
-index b8d51ae..ab8e944 100644
+index b8d51ae..3d49fb1 100644
 --- a/renderer/src/web/price-check/CheckedItem.vue
 +++ b/renderer/src/web/price-check/CheckedItem.vue
 @@ -13,9 +13,24 @@
@@ -414,7 +489,7 @@ index b8d51ae..ab8e944 100644
 +    }
 +
 +    async function broadenTradeSearch() {
-+      const filter = broadeningCandidate(itemStats.value);
++      const filter = broadeningCandidate(itemStats.value, props.item.category);
 +      if (!filter) return;
 +      const item = props.item;
 +      doSearch.value = false;
@@ -504,11 +579,11 @@ index b8d51ae..ab8e944 100644
    },
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
-index 0000000..ee1edee
+index 0000000..622d42d
 --- /dev/null
 +++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
-@@ -0,0 +1,118 @@
-+import { ItemCategory } from "@/parser/meta";
+@@ -0,0 +1,211 @@
++import { ItemCategory, MARTIAL_WEAPON } from "@/parser/meta";
 +import { ItemRarity } from "@/parser/ParsedItem";
 +import type { StatFilter } from "./interfaces";
 +
@@ -520,7 +595,6 @@ index 0000000..ee1edee
 +];
 +const CROSSBOW_IDS = [
 +  "item.physical_dps",
-+  "item.reload_time",
 +  "implicit.stat_1823942939",
 +  "explicit.stat_1823942939",
 +  "fractured.stat_1823942939",
@@ -537,9 +611,100 @@ index 0000000..ee1edee
 +];
 +
 +type Candidate = Pick<StatFilter, "tradeId" | "hidden" | "roll"> &
-+  Partial<Pick<StatFilter, "disabled" | "not" | "option">> & {
++  Partial<Pick<StatFilter, "disabled" | "not" | "option" | "statRef">> & {
 +    sources?: ReadonlyArray<{ modifier: { info: { tier?: number } } }>;
 +  };
++
++type Matchable = Pick<Candidate, "tradeId" | "statRef">;
++type Rule = string | RegExp;
++type Profile = { core: readonly Rule[]; support: readonly Rule[][] };
++
++const ATTACK_CRIT = [
++  "#% to Critical Hit Chance",
++  "#% increased Critical Hit Chance for Attacks",
++];
++const ATTACK_CRIT_DAMAGE = [
++  "#% to Critical Damage Bonus",
++  "#% increased Critical Damage Bonus",
++  "#% increased Critical Damage Bonus for Attack Damage",
++];
++const BOOT_DEFENCE = [
++  "+# total maximum Life",
++  "# to maximum Life",
++  "+# total maximum Energy Shield",
++  "item.energy_shield",
++];
++const RESISTANCE = [
++  "#% total Elemental Resistance",
++  "# total Elemental Resistances",
++  /^#% (?:total )?to (?:Fire|Cold|Lightning|Chaos) Resistance$/,
++];
++const SKILL_LEVEL = /^# to Level of all .+Skills?(?: Gems)?$/;
++const RARITY = "#% increased Rarity of Items found";
++
++function matches(stat: Matchable, rules: readonly Rule[]) {
++  return rules.some((rule) =>
++    typeof rule === "string"
++      ? stat.statRef === rule || stat.tradeId.includes(rule)
++      : rule.test(stat.statRef ?? ""),
++  );
++}
++
++function profile(category: ItemCategory | undefined): Profile | undefined {
++  switch (category) {
++    case ItemCategory.Crossbow:
++      return {
++        core: CROSSBOW_IDS,
++        support: [["item.reload_time"], ATTACK_CRIT, ATTACK_CRIT_DAMAGE],
++      };
++    case ItemCategory.Trap:
++      return {
++        core: TRAP_IDS,
++        support: [
++          ["#% increased Hazard Critical Hit Chance"],
++          ["#% increased Hazard Critical Damage Bonus"],
++        ],
++      };
++    case ItemCategory.Buckler:
++    case ItemCategory.TowerShield:
++    case ItemCategory.CrestShield:
++    case ItemCategory.Targe:
++      return { core: SHIELD_IDS, support: [RESISTANCE] };
++    case ItemCategory.Boots:
++      return {
++        core: ["#% increased Movement Speed"],
++        support: [BOOT_DEFENCE, RESISTANCE, [RARITY]],
++      };
++    case ItemCategory.Amulet:
++      return {
++        core: [SKILL_LEVEL, "item.spirit", "# to Spirit"],
++        support: [BOOT_DEFENCE, RESISTANCE],
++      };
++    default:
++      return category && MARTIAL_WEAPON.has(category)
++        ? {
++            core: ["item.total_dps"],
++            support: [
++              [
++                "# to Level of all Attack Skills",
++                "# to Level of all Melee Skills",
++                "# to Level of all Projectile Skills",
++              ],
++              ATTACK_CRIT,
++              ATTACK_CRIT_DAMAGE,
++            ],
++          }
++        : undefined;
++  }
++}
++
++export function isCoreTradeFilter(
++  category: ItemCategory | undefined,
++  stat: Matchable,
++): boolean {
++  const rules = profile(category);
++  return rules !== undefined && matches(stat, rules.core);
++}
 +
 +export function recommendTradeFilters(
 +  category: ItemCategory | undefined,
@@ -553,26 +718,6 @@ index 0000000..ee1edee
 +    (rarity !== ItemRarity.Rare && rarity !== ItemRarity.Magic)
 +  )
 +    return [];
-+
-+  let ids: string[];
-+  switch (category) {
-+    case ItemCategory.Crossbow:
-+      ids = CROSSBOW_IDS;
-+      break;
-+    case ItemCategory.OneHandedSword:
-+      ids = ["item.total_dps"];
-+      break;
-+    case ItemCategory.Trap:
-+      ids = TRAP_IDS;
-+      break;
-+    case ItemCategory.Buckler:
-+    case ItemCategory.TowerShield:
-+    case ItemCategory.CrestShield:
-+      ids = SHIELD_IDS;
-+      break;
-+    default:
-+      ids = [];
-+  }
 +
 +  const candidates = stats.flatMap((stat, index) => {
 +    const isKnown = stat.tradeId.some(
@@ -601,20 +746,43 @@ index 0000000..ee1edee
 +    );
 +    return [{ stat, index, tier }];
 +  });
-+  const preferred = candidates.filter(({ stat }) =>
-+    stat.tradeId.some((id) => ids.includes(id)),
++  const ranked = candidates.sort(
++    (a, b) =>
++      Number(Boolean(a.stat.disabled)) - Number(Boolean(b.stat.disabled)) ||
++      a.tier - b.tier ||
++      a.index - b.index,
 +  );
-+  const chosen = preferred.length
-+    ? preferred
-+    : candidates
-+        .sort(
-+          (a, b) =>
-+            Number(Boolean(a.stat.disabled)) -
-+              Number(Boolean(b.stat.disabled)) ||
-+            a.tier - b.tier ||
-+            a.index - b.index,
-+        )
-+        .slice(0, 2);
++  const rules = profile(category);
++  const core = ranked.filter(({ stat }) => isCoreTradeFilter(category, stat));
++  if (category === ItemCategory.Amulet) {
++    const topSkill = core.find(({ stat }) => matches(stat, [SKILL_LEVEL]));
++    for (let index = core.length - 1; index >= 0; index--) {
++      if (
++        core[index] !== topSkill &&
++        matches(core[index].stat, [SKILL_LEVEL])
++      ) {
++        core.splice(index, 1);
++      }
++    }
++  }
++  const chosen = core.length ? [...core] : ranked.slice(0, 2);
++  if (core.length && rules) {
++    for (const alternatives of rules.support) {
++      const candidate = ranked.find(({ stat }) => matches(stat, alternatives));
++      if (!candidate || chosen.includes(candidate)) continue;
++      if (
++        (alternatives === ATTACK_CRIT_DAMAGE &&
++          !chosen.some(({ stat }) => matches(stat, ATTACK_CRIT))) ||
++        (category === ItemCategory.Trap &&
++          alternatives[0] === "#% increased Hazard Critical Damage Bonus" &&
++          !chosen.some(({ stat }) =>
++            matches(stat, ["#% increased Hazard Critical Hit Chance"]),
++          ))
++      )
++        continue;
++      chosen.push(candidate);
++    }
++  }
 +  if (!chosen.length) return [];
 +  return stats.map((_, index) => chosen.some((entry) => entry.index === index));
 +}
@@ -627,7 +795,7 @@ index 0000000..ee1edee
 +  return itemChanged && initialSearchEnabled && !veiled;
 +}
 diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
-index 13ed91b..f038025 100644
+index 13ed91b..af8a924 100644
 --- a/renderer/src/web/price-check/trade/TradeListing.vue
 +++ b/renderer/src/web/price-check/trade/TradeListing.vue
 @@ -11,6 +11,28 @@
@@ -699,7 +867,7 @@ index 13ed91b..f038025 100644
 +      }
 +      if (status === "thin") {
 +        return isThai.value
-+          ? `ตัวอย่างน้อย (ผู้ขายที่โหลดแล้ว ${sellers} ราย) ราคาที่เห็นคือราคาตั้งขาย`
++          ? `ของเทียบไม่พอ (ผู้ขายที่โหลดแล้ว ${sellers} ราย) ราคาที่เห็นคือราคาตั้งขาย`
 +          : `Thin sample (${sellers} priced sellers loaded). Prices are asking prices.`;
 +      }
 +      return isThai.value
@@ -722,24 +890,28 @@ index 13ed91b..f038025 100644
      }
  
      // Shift Key Detection
-@@ -230,6 +283,10 @@ export default defineComponent({
+@@ -230,6 +283,12 @@ export default defineComponent({
      return {
        t,
        list: searchResult,
 +      isThai,
 +      marketSample,
 +      marketMessage,
-+      loosenFilter: computed(() => broadeningCandidate(props.stats)),
++      loosenFilter: computed(() =>
++        broadeningCandidate(props.stats, props.item.category),
++      ),
        groupedResults: computed(() => {
          if (!slowdown.isReady.value) {
            return Array<undefined>(SHOW_RESULTS);
 diff --git a/renderer/src/web/price-check/trade/market-sample.ts b/renderer/src/web/price-check/trade/market-sample.ts
 new file mode 100644
-index 0000000..2f102bb
+index 0000000..f0dd5da
 --- /dev/null
 +++ b/renderer/src/web/price-check/trade/market-sample.ts
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,45 @@
 +import type { PricingResult } from "./pathofexile-trade";
++import type { ItemCategory } from "@/parser/meta";
++import { isCoreTradeFilter } from "../filters/recommend-trade-filters";
 +import type { StatFilter } from "../filters/interfaces";
 +
 +type Listing = Pick<
@@ -769,10 +941,18 @@ index 0000000..2f102bb
 +}
 +
 +export function broadeningCandidate<
-+  T extends Pick<StatFilter, "disabled" | "not">,
-+>(stats: readonly T[]): T | undefined {
++  T extends Pick<StatFilter, "disabled" | "not"> &
++    Partial<Pick<StatFilter, "tradeId" | "statRef">>,
++>(stats: readonly T[], category?: ItemCategory): T | undefined {
 +  const enabled = stats.filter((stat) => !stat.disabled && !stat.not);
-+  return enabled.length >= 2 ? enabled.at(-1) : undefined;
++  if (enabled.length < 2) return undefined;
++  return enabled.findLast(
++    (stat) =>
++      !isCoreTradeFilter(category, {
++        tradeId: stat.tradeId ?? [],
++        statRef: stat.statRef,
++      }),
++  );
 +}
 diff --git a/renderer/src/web/price-check/trade/trade-api.ts b/renderer/src/web/price-check/trade/trade-api.ts
 index fb2fbf1..d407256 100644

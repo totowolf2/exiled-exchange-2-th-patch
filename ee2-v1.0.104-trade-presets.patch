@@ -1,9 +1,9 @@
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..7a88d0f
+index 0000000..86ced9d
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,210 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -83,11 +83,56 @@ index 0000000..7a88d0f
 +    ).toEqual([false, false, false, false, true]);
 +  });
 +
-+  it("offers nothing for unsupported or unidentified items", () => {
-+    const stats = [candidate("item.block")];
++  it("uses game tiers for other categories and caps the filters at three", () => {
++    const withTier = (id: string, tier: number, disabled = true) => ({
++      ...candidate(id),
++      disabled,
++      sources: [{ modifier: { info: { tier } } }],
++    });
++    const filters = [
++      withTier("explicit.stat_1", 8, false),
++      withTier("explicit.stat_2", 5),
++      withTier("explicit.stat_3", 1),
++      withTier("explicit.stat_4", 2),
++      { ...withTier("explicit.stat_5", 1), not: true as const },
++      withTier("", 1),
++    ];
++    for (const rarity of [ItemRarity.Magic, ItemRarity.Rare]) {
++      expect(
++        recommendTradeFilters(ItemCategory.Focus, rarity, false, filters),
++      ).toEqual([true, false, true, true, false, false]);
++    }
++  });
++
++  it("accepts a known option on an item with no numeric roll", () => {
++    const filters = [
++      { tradeId: ["explicit.stat_1"], roll: undefined, option: { value: 0 } },
++    ];
 +    expect(
-+      recommendTradeFilters(ItemCategory.Focus, ItemRarity.Rare, false, stats),
-+    ).toEqual([]);
++      recommendTradeFilters(undefined, ItemRarity.Rare, false, filters),
++    ).toEqual([true]);
++  });
++
++  it("uses an already-loaded trade catalogue without requiring it offline", () => {
++    const filters = [
++      candidate("explicit.stat_1"),
++      candidate("explicit.stat_2"),
++      candidate("item.energy_shield"),
++    ];
++    const verify = (knownTradeIds: ReadonlySet<string>) =>
++      recommendTradeFilters(
++        ItemCategory.Focus,
++        ItemRarity.Rare,
++        false,
++        filters,
++        knownTradeIds,
++      );
++    expect(verify(new Set(["explicit.stat_2"]))).toEqual([false, true, true]);
++    expect(verify(new Set())).toEqual([true, true, true]);
++  });
++
++  it("preserves native defaults for uniques, unidentified items and empty stats", () => {
++    const stats = [candidate("item.block")];
 +    expect(
 +      recommendTradeFilters(
 +        ItemCategory.Buckler,
@@ -100,16 +145,10 @@ index 0000000..7a88d0f
 +      recommendTradeFilters(ItemCategory.Buckler, ItemRarity.Rare, true, stats),
 +    ).toEqual([]);
 +    expect(
-+      recommendTradeFilters(
-+        ItemCategory.Crossbow,
-+        ItemRarity.Rare,
-+        false,
-+        stats,
-+      ),
++      recommendTradeFilters(ItemCategory.Crossbow, ItemRarity.Rare, false, []),
 +    ).toEqual([]);
 +  });
 +});
-+
 +describe("browser trade search link", () => {
 +  it.each(["available", "securable", "online"])(
 +    "preserves the query for %s listings",
@@ -175,24 +214,38 @@ index 0000000..7a88d0f
 +    ),
 +  ).toBe(true);
 +});
+diff --git a/renderer/src/web/overlay/widgets.ts b/renderer/src/web/overlay/widgets.ts
+index c62fc5e..39ed2ab 100644
+--- a/renderer/src/web/overlay/widgets.ts
++++ b/renderer/src/web/overlay/widgets.ts
+@@ -51,6 +51,7 @@ export interface PriceCheckWidget extends Widget {
+   requestPricePrediction: boolean;
+   builtinBrowser: boolean;
+   defaultAllSelected: boolean;
++  recommendTradeFiltersByDefault?: boolean;
+   itemHoverTooltip: "off" | "keybind" | "always";
+   alwaysShowTier: boolean;
+   coreCurrency: "exalted" | "chaos";
 diff --git a/renderer/src/web/price-check/CheckedItem.vue b/renderer/src/web/price-check/CheckedItem.vue
-index b8d51ae..2ff372a 100644
+index b8d51ae..afc0396 100644
 --- a/renderer/src/web/price-check/CheckedItem.vue
 +++ b/renderer/src/web/price-check/CheckedItem.vue
-@@ -11,8 +11,20 @@
+@@ -11,8 +11,22 @@
        :item="item"
        :presets="presets"
        @preset="selectPreset"
 -      @submit="doSearch = true"
 +      @submit="submitSearch"
      />
-+    <div
-+      v-if="recommendation.length"
-+      class="mb-2 flex flex-wrap items-center gap-2"
-+    >
-+      <button class="btn" type="button" @click="applyRecommendation">
-+        {{ isThai ? "เลือกตัวกรองแนะนำ" : "Select suggested filters" }}
-+      </button>
++    <div class="mb-2 flex flex-wrap items-center gap-2">
++      <label class="inline-flex items-center gap-2">
++        <input
++          type="checkbox"
++          :checked="recommendationsEnabled"
++          @change="toggleRecommendations"
++        />
++        {{ isThai ? "ตัวกรองแนะนำ" : "Suggested filters" }}
++      </label>
 +      <span v-if="item.unknownModifiers.length" class="text-orange-400">
 +        {{ isThai ? "ม็อดที่ยังอ่านไม่ได้" : "Unrecognized modifiers" }}
 +        ({{ item.unknownModifiers.length }})
@@ -201,7 +254,7 @@ index b8d51ae..2ff372a 100644
      <trade-listing
        v-if="tradeAPI === 'trade' && doSearch"
        ref="tradeService"
-@@ -28,8 +40,14 @@
+@@ -28,8 +42,14 @@
      />
      <div v-if="!doSearch" class="flex items-center justify-between">
        <div class="flex w-40" @mouseenter="handleSearchMouseenter">
@@ -218,7 +271,7 @@ index b8d51ae..2ff372a 100644
          </button>
        </div>
        <div class="flex flex-row gap-1">
-@@ -83,6 +101,8 @@ import TradeListing from "./trade/TradeListing.vue";
+@@ -83,6 +103,8 @@ import TradeListing from "./trade/TradeListing.vue";
  import TradeBulk from "./trade/TradeBulk.vue";
  import TradeLinks from "./trade/TradeLinks.vue";
  import { apiToSatisfySearch, getTradeEndpoint } from "./trade/common";
@@ -227,28 +280,72 @@ index b8d51ae..2ff372a 100644
  import PriceTrend from "./trends/PriceTrend.vue";
  import FiltersBlock from "./filters/FiltersBlock.vue";
  import { createPresets } from "./filters/create-presets";
-@@ -147,6 +167,41 @@ export default defineComponent({
+@@ -94,9 +116,10 @@ import {
+   CATEGORY_TO_TRADE_ID,
+   createTradeRequest,
+ } from "./trade/pathofexile-trade";
+-import { AppConfig, TipsFrequency } from "@/web/Config";
++import { AppConfig, saveConfig, TipsFrequency } from "@/web/Config";
+ import { FilterPreset } from "./filters/interfaces";
+ import { PriceCheckWidget } from "../overlay/interfaces";
++import { useTradeData } from "@/web/background/TradeData";
+ import { useLeagues } from "@/web/background/Leagues";
+ import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
+ import ItemCheckLinks from "../item-check/ItemCheckLinks.vue";
+@@ -132,6 +155,7 @@ export default defineComponent({
+   setup(props, ctx) {
+     const widget = computed(() => AppConfig<PriceCheckWidget>("price-check")!);
+     const leagues = useLeagues();
++    const { tradeStatDataSet } = useTradeData();
+ 
+     const presets = ref<{ active: string; presets: FilterPreset[] }>(null!);
+     const itemFilters = computed(
+@@ -147,6 +171,65 @@ export default defineComponent({
          )!.stats,
      );
      const doSearch = ref(false);
 +    const manualSearch = ref(false);
 +    const isThai = computed(() => AppConfig().language === "th");
-+    const recommendation = computed(() =>
-+      recommendTradeFilters(
++    const recommendationsEnabled = computed(
++      () => widget.value.recommendTradeFiltersByDefault !== false,
++    );
++    const originalSelections = new Map<
++      FilterPreset["stats"][number],
++      boolean
++    >();
++
++    function applyRecommendation() {
++      if (tradeAPI.value !== "trade") return;
++      manualSearch.value = true;
++      doSearch.value = false;
++      const recommendation = recommendTradeFilters(
 +        props.item.category,
 +        props.item.rarity,
 +        Boolean(props.item.isUnidentified),
 +        itemStats.value,
-+      ),
-+    );
-+
-+    function applyRecommendation() {
-+      if (!recommendation.value.length) return;
-+      manualSearch.value = true;
-+      doSearch.value = false;
++        tradeStatDataSet.value,
++      );
++      if (!recommendation.length) return;
 +      itemStats.value.forEach((stat, index) => {
-+        stat.disabled = !recommendation.value[index];
++        if (!originalSelections.has(stat)) {
++          originalSelections.set(stat, stat.disabled);
++        }
++        stat.disabled = !recommendation[index];
 +      });
++    }
++
++    function toggleRecommendations() {
++      widget.value.recommendTradeFiltersByDefault =
++        !recommendationsEnabled.value;
++      saveConfig();
++      if (recommendationsEnabled.value) {
++        applyRecommendation();
++      } else {
++        manualSearch.value = false;
++        for (const [stat, disabled] of originalSelections)
++          stat.disabled = disabled;
++        originalSelections.clear();
++      }
 +    }
 +
 +    function submitSearch() {
@@ -269,15 +366,24 @@ index b8d51ae..2ff372a 100644
      const tradeAPI = ref<"trade" | "bulk">("bulk");
  
      // TradeListing.vue OR TradeBulk.vue
-@@ -157,6 +212,7 @@ export default defineComponent({
+@@ -157,6 +240,8 @@ export default defineComponent({
      watch(
        () => props.item,
        (item, prevItem) => {
 +        manualSearch.value = false;
++        originalSelections.clear();
          performance.mark("checked-item-item-changed");
          const prevCurrency =
            presets.value != null ? itemFilters.value.trade.currency : null;
-@@ -256,7 +312,7 @@ export default defineComponent({
+@@ -206,6 +291,7 @@ export default defineComponent({
+         if (tradeAPI.value === "bulk") {
+           itemFilters.value.trade.listingType = "online";
+         }
++        if (recommendationsEnabled.value) applyRecommendation();
+         performance.mark("checked-item-switch-item-end");
+       },
+       { immediate: true, deep: true },
+@@ -256,7 +342,7 @@ export default defineComponent({
          const cTrade = curr[1];
          const pTrade = prev[1];
  
@@ -286,7 +392,7 @@ index b8d51ae..2ff372a 100644
            nextTick(() => {
              doSearch.value = true;
            });
-@@ -274,6 +330,7 @@ export default defineComponent({
+@@ -274,6 +360,7 @@ export default defineComponent({
      });
  
      function handleSearchMouseenter(e: MouseEvent) {
@@ -294,28 +400,30 @@ index b8d51ae..2ff372a 100644
        if (
          (filtersComponent.value.$el as HTMLElement).contains(
            e.relatedTarget as HTMLElement,
-@@ -354,9 +411,12 @@ export default defineComponent({
+@@ -353,10 +440,14 @@ export default defineComponent({
+       ),
        selectPreset(id: string) {
          presets.value.active = id;
++        if (recommendationsEnabled.value) applyRecommendation();
        },
 -      makeTradeLink() {
 -        return `https://${getTradeEndpoint()}/trade2/search/poe2/${itemFilters.value.trade.league}?q=${JSON.stringify(createTradeRequest(itemFilters.value, itemStats.value, props.item))}`;
 -      },
 +      makeTradeLink,
 +      isThai,
-+      recommendation,
++      recommendationsEnabled,
 +      manualSearch,
-+      applyRecommendation,
++      toggleRecommendations,
 +      submitSearch,
        showItemCheck: computed(() => widget.value.showItemCheck),
      };
    },
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
-index 0000000..199a702
+index 0000000..9cdd244
 --- /dev/null
 +++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,110 @@
 +import { ItemCategory } from "@/parser/meta";
 +import { ItemRarity } from "@/parser/ParsedItem";
 +import type { StatFilter } from "./interfaces";
@@ -344,15 +452,23 @@ index 0000000..199a702
 +  "desecrated.stat_4001105802",
 +];
 +
-+type Candidate = Pick<StatFilter, "tradeId" | "hidden" | "roll">;
++type Candidate = Pick<StatFilter, "tradeId" | "hidden" | "roll"> &
++  Partial<Pick<StatFilter, "disabled" | "not" | "option">> & {
++    sources?: ReadonlyArray<{ modifier: { info: { tier?: number } } }>;
++  };
 +
 +export function recommendTradeFilters(
 +  category: ItemCategory | undefined,
 +  rarity: ItemRarity | undefined,
 +  unidentified: boolean,
 +  stats: readonly Candidate[],
++  knownTradeIds?: ReadonlySet<string>,
 +): boolean[] {
-+  if (rarity !== ItemRarity.Rare || unidentified) return [];
++  if (
++    unidentified ||
++    (rarity !== ItemRarity.Rare && rarity !== ItemRarity.Magic)
++  )
++    return [];
 +
 +  let ids: string[];
 +  switch (category) {
@@ -371,18 +487,52 @@ index 0000000..199a702
 +      ids = SHIELD_IDS;
 +      break;
 +    default:
-+      return [];
++      ids = [];
 +  }
 +
-+  const selected = stats.map(
-+    (stat) =>
-+      !stat.hidden &&
-+      stat.roll != null &&
-+      Number.isFinite(stat.roll.value) &&
-+      stat.roll.value > 0 &&
-+      stat.tradeId.some((id) => ids.includes(id)),
++  const candidates = stats.flatMap((stat, index) => {
++    const isKnown = stat.tradeId.some(
++      (id) =>
++        id.length > 0 &&
++        (!knownTradeIds?.size ||
++          id.startsWith("item.") ||
++          knownTradeIds.has(id.split("|", 1)[0])),
++    );
++    const value = stat.roll?.value;
++    const hasRoll = value !== undefined && Number.isFinite(value) && value > 0;
++    if (
++      stat.hidden ||
++      stat.not ||
++      !isKnown ||
++      (!hasRoll && !Number.isFinite(stat.option?.value))
++    ) {
++      return [];
++    }
++    const tier = Math.min(
++      Infinity,
++      ...(stat.sources ?? []).map(({ modifier }) => {
++        const tier = modifier.info.tier;
++        return tier && tier > 0 ? tier : Infinity;
++      }),
++    );
++    return [{ stat, index, tier }];
++  });
++  const preferred = candidates.filter(({ stat }) =>
++    stat.tradeId.some((id) => ids.includes(id)),
 +  );
-+  return selected.some(Boolean) ? selected : [];
++  const chosen = preferred.length
++    ? preferred
++    : candidates
++        .sort(
++          (a, b) =>
++            Number(Boolean(a.stat.disabled)) -
++              Number(Boolean(b.stat.disabled)) ||
++            a.tier - b.tier ||
++            a.index - b.index,
++        )
++        .slice(0, 3);
++  if (!chosen.length) return [];
++  return stats.map((_, index) => chosen.some((entry) => entry.index === index));
 +}
 diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
 index 13ed91b..ebecec3 100644

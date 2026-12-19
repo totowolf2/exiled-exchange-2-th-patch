@@ -1,6 +1,64 @@
+diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
+new file mode 100644
+index 0000000..35afad7
+--- /dev/null
++++ b/renderer/specs/web/price-check/trade/market-sample.test.ts
+@@ -0,0 +1,52 @@
++import { describe, expect, it } from "vitest";
++import {
++  broadeningCandidate,
++  summarizeMarketSample,
++} from "@/web/price-check/trade/market-sample";
++
++const listing = {
++  accountName: "first",
++  priceCurrency: "divine",
++  priceAmount: 1,
++  isMine: false,
++  gone: false,
++};
++
++describe("market sample", () => {
++  it("reports zero matches without estimating demand or price", () => {
++    expect(summarizeMarketSample(0, [])).toEqual({
++      status: "empty",
++      sellers: 0,
++    });
++  });
++
++  it("counts distinct priced sellers and excludes own and unavailable listings", () => {
++    expect(
++      summarizeMarketSample(100, [
++        listing,
++        { ...listing, priceAmount: 1000 },
++        { ...listing, accountName: "mine", isMine: true },
++        { ...listing, accountName: "gone", gone: true },
++        { ...listing, accountName: "unpriced", priceAmount: 0 },
++        { ...listing, accountName: "second" },
++      ]),
++    ).toEqual({ status: "thin", sellers: 2 });
++  });
++
++  it("keeps a narrow market distinct from a larger sample", () => {
++    const sellers = [
++      listing,
++      { ...listing, accountName: "2" },
++      { ...listing, accountName: "3" },
++    ];
++    expect(summarizeMarketSample(3, sellers).status).toBe("thin");
++    expect(summarizeMarketSample(6, sellers).status).toBe("sample");
++  });
++
++  it("loosens one active modifier and leaves at least one comparison condition", () => {
++    const keep = { disabled: false };
++    const drop = { disabled: false };
++    expect(broadeningCandidate([keep, drop, { disabled: true }])).toBe(drop);
++    expect(broadeningCandidate([keep, { disabled: true }])).toBeUndefined();
++  });
++});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..ad254f6
+index 0000000..4a54750
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 @@ -0,0 +1,229 @@
@@ -86,7 +144,7 @@ index 0000000..ad254f6
 +    ).toEqual([false, false, false, false, true]);
 +  });
 +
-+  it("uses game tiers for other categories and caps the filters at three", () => {
++  it("uses game tiers for other categories and caps the filters at two", () => {
 +    const withTier = (id: string, tier: number, disabled = true) => ({
 +      ...candidate(id),
 +      disabled,
@@ -103,7 +161,7 @@ index 0000000..ad254f6
 +    for (const rarity of [ItemRarity.Magic, ItemRarity.Rare]) {
 +      expect(
 +        recommendTradeFilters(ItemCategory.Focus, rarity, false, filters),
-+      ).toEqual([true, false, true, true, false, false]);
++      ).toEqual([true, false, true, false, false, false]);
 +    }
 +  });
 +
@@ -131,7 +189,7 @@ index 0000000..ad254f6
 +        knownTradeIds,
 +      );
 +    expect(verify(new Set(["explicit.stat_2"]))).toEqual([false, true, true]);
-+    expect(verify(new Set())).toEqual([true, true, true]);
++    expect(verify(new Set())).toEqual([true, true, false]);
 +  });
 +
 +  it("preserves native defaults for uniques, unidentified items and empty stats", () => {
@@ -246,10 +304,10 @@ index c62fc5e..39ed2ab 100644
    alwaysShowTier: boolean;
    coreCurrency: "exalted" | "chaos";
 diff --git a/renderer/src/web/price-check/CheckedItem.vue b/renderer/src/web/price-check/CheckedItem.vue
-index b8d51ae..8f6398f 100644
+index b8d51ae..ab8e944 100644
 --- a/renderer/src/web/price-check/CheckedItem.vue
 +++ b/renderer/src/web/price-check/CheckedItem.vue
-@@ -13,6 +13,20 @@
+@@ -13,9 +13,24 @@
        @preset="selectPreset"
        @submit="doSearch = true"
      />
@@ -270,7 +328,11 @@ index b8d51ae..8f6398f 100644
      <trade-listing
        v-if="tradeAPI === 'trade' && doSearch"
        ref="tradeService"
-@@ -83,6 +97,11 @@ import TradeListing from "./trade/TradeListing.vue";
++      @broaden="broadenTradeSearch"
+       :filters="itemFilters"
+       :stats="itemStats"
+       :item="item"
+@@ -83,6 +98,12 @@ import TradeListing from "./trade/TradeListing.vue";
  import TradeBulk from "./trade/TradeBulk.vue";
  import TradeLinks from "./trade/TradeLinks.vue";
  import { apiToSatisfySearch, getTradeEndpoint } from "./trade/common";
@@ -278,11 +340,12 @@ index b8d51ae..8f6398f 100644
 +  recommendTradeFilters,
 +  shouldPreviewTrade,
 +} from "./filters/recommend-trade-filters";
++import { broadeningCandidate } from "./trade/market-sample";
 +import { makeTradeSearchLink } from "./trade/trade-search-link";
  import PriceTrend from "./trends/PriceTrend.vue";
  import FiltersBlock from "./filters/FiltersBlock.vue";
  import { createPresets } from "./filters/create-presets";
-@@ -94,9 +113,10 @@ import {
+@@ -94,9 +115,10 @@ import {
    CATEGORY_TO_TRADE_ID,
    createTradeRequest,
  } from "./trade/pathofexile-trade";
@@ -294,7 +357,7 @@ index b8d51ae..8f6398f 100644
  import { useLeagues } from "@/web/background/Leagues";
  import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
  import ItemCheckLinks from "../item-check/ItemCheckLinks.vue";
-@@ -132,6 +152,7 @@ export default defineComponent({
+@@ -132,6 +154,7 @@ export default defineComponent({
    setup(props, ctx) {
      const widget = computed(() => AppConfig<PriceCheckWidget>("price-check")!);
      const leagues = useLeagues();
@@ -302,7 +365,7 @@ index b8d51ae..8f6398f 100644
  
      const presets = ref<{ active: string; presets: FilterPreset[] }>(null!);
      const itemFilters = computed(
-@@ -147,6 +168,57 @@ export default defineComponent({
+@@ -147,6 +170,67 @@ export default defineComponent({
          )!.stats,
      );
      const doSearch = ref(false);
@@ -350,6 +413,16 @@ index b8d51ae..8f6398f 100644
 +      }
 +    }
 +
++    async function broadenTradeSearch() {
++      const filter = broadeningCandidate(itemStats.value);
++      if (!filter) return;
++      const item = props.item;
++      doSearch.value = false;
++      filter.disabled = true;
++      await nextTick();
++      if (props.item === item) doSearch.value = true;
++    }
++
 +    function makeTradeLink() {
 +      return makeTradeSearchLink(
 +        getTradeEndpoint(),
@@ -360,7 +433,7 @@ index b8d51ae..8f6398f 100644
      const tradeAPI = ref<"trade" | "bulk">("bulk");
  
      // TradeListing.vue OR TradeBulk.vue
-@@ -157,6 +229,8 @@ export default defineComponent({
+@@ -157,6 +241,8 @@ export default defineComponent({
      watch(
        () => props.item,
        (item, prevItem) => {
@@ -369,7 +442,7 @@ index b8d51ae..8f6398f 100644
          performance.mark("checked-item-item-changed");
          const prevCurrency =
            presets.value != null ? itemFilters.value.trade.currency : null;
-@@ -206,6 +280,16 @@ export default defineComponent({
+@@ -206,6 +292,16 @@ export default defineComponent({
          if (tradeAPI.value === "bulk") {
            itemFilters.value.trade.listingType = "online";
          }
@@ -386,7 +459,7 @@ index b8d51ae..8f6398f 100644
          performance.mark("checked-item-switch-item-end");
        },
        { immediate: true, deep: true },
-@@ -224,7 +308,7 @@ export default defineComponent({
+@@ -224,7 +320,7 @@ export default defineComponent({
  
          // NOTE: child `trade-xxx` component renders/receives props on nextTick
          nextTick(() => {
@@ -395,7 +468,7 @@ index b8d51ae..8f6398f 100644
              tradeService.value.execSearch();
            }
          });
-@@ -256,7 +340,7 @@ export default defineComponent({
+@@ -256,7 +352,7 @@ export default defineComponent({
          const cTrade = curr[1];
          const pTrade = prev[1];
  
@@ -404,7 +477,7 @@ index b8d51ae..8f6398f 100644
            nextTick(() => {
              doSearch.value = true;
            });
-@@ -274,6 +358,7 @@ export default defineComponent({
+@@ -274,6 +370,7 @@ export default defineComponent({
      });
  
      function handleSearchMouseenter(e: MouseEvent) {
@@ -412,7 +485,7 @@ index b8d51ae..8f6398f 100644
        if (
          (filtersComponent.value.$el as HTMLElement).contains(
            e.relatedTarget as HTMLElement,
-@@ -353,10 +438,12 @@ export default defineComponent({
+@@ -353,10 +450,13 @@ export default defineComponent({
        ),
        selectPreset(id: string) {
          presets.value.active = id;
@@ -422,6 +495,7 @@ index b8d51ae..8f6398f 100644
 -        return `https://${getTradeEndpoint()}/trade2/search/poe2/${itemFilters.value.trade.league}?q=${JSON.stringify(createTradeRequest(itemFilters.value, itemStats.value, props.item))}`;
 -      },
 +      makeTradeLink,
++      broadenTradeSearch,
 +      isThai,
 +      recommendationsEnabled,
 +      toggleRecommendations,
@@ -430,7 +504,7 @@ index b8d51ae..8f6398f 100644
    },
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
-index 0000000..099f353
+index 0000000..ee1edee
 --- /dev/null
 +++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 @@ -0,0 +1,118 @@
@@ -540,7 +614,7 @@ index 0000000..099f353
 +            a.tier - b.tier ||
 +            a.index - b.index,
 +        )
-+        .slice(0, 3);
++        .slice(0, 2);
 +  if (!chosen.length) return [];
 +  return stats.map((_, index) => chosen.some((entry) => entry.index === index));
 +}
@@ -553,18 +627,89 @@ index 0000000..099f353
 +  return itemChanged && initialSearchEnabled && !veiled;
 +}
 diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
-index 13ed91b..ebecec3 100644
+index 13ed91b..f038025 100644
 --- a/renderer/src/web/price-check/trade/TradeListing.vue
 +++ b/renderer/src/web/price-check/trade/TradeListing.vue
-@@ -135,6 +135,7 @@ import {
+@@ -11,6 +11,28 @@
+       <trade-links v-if="list" :get-link="makeTradeLink" />
+     </div>
+ 
++    <div
++      v-if="marketSample"
++      class="mb-2 flex flex-wrap items-center gap-2 px-2 text-xs"
++    >
++      <span
++        :class="
++          marketSample.status === 'sample' ? 'text-gray-400' : 'text-orange-400'
++        "
++      >
++        {{ marketMessage }}
++      </span>
++      <button
++        v-if="marketSample.status !== 'sample' && loosenFilter"
++        :title="loosenFilter.text"
++        class="btn"
++        type="button"
++        @click="$emit('broaden')"
++      >
++        {{ isThai ? "ลดเงื่อนไข 1 ม็อด" : "Compare with one fewer modifier" }}
++      </button>
++    </div>
++
+     <div class="layout-column overflow-y-auto overflow-x-hidden">
+       <table class="table-stripped w-full">
+         <thead>
+@@ -135,6 +157,8 @@ import {
  import { useI18nNs } from "@/web/i18n";
  import UiPopover from "@/web/ui/Popover.vue";
  import UiErrorBox from "@/web/ui/UiErrorBox.vue";
++import { broadeningCandidate, summarizeMarketSample } from "./market-sample";
 +import { makeTradeSearchLink } from "./trade-search-link";
  import { createTradeRequest } from "./pathofexile-trade";
  import { getTradeEndpoint } from "./common";
  import { AppConfig } from "@/web/Config";
-@@ -199,7 +200,11 @@ export default defineComponent({
+@@ -156,6 +180,7 @@ const slowdown = artificialSlowdown(900);
+ const SHOW_RESULTS = 20;
+ 
+ export default defineComponent({
++  emits: ["broaden"],
+   components: {
+     ExtractionValue,
+     ItemQuickPrice,
+@@ -190,7 +215,31 @@ export default defineComponent({
+       { immediate: true },
+     );
+ 
+-    const { error, searchResult, groupedResults, search } = useTradeApi();
++    const { error, searchResult, groupedResults, fetchResults, search } =
++      useTradeApi();
++    const isThai = computed(() => AppConfig().language === "th");
++    const marketSample = computed(() =>
++      searchResult.value
++        ? summarizeMarketSample(searchResult.value.total, fetchResults.value)
++        : null,
++    );
++    const marketMessage = computed(() => {
++      if (!marketSample.value) return "";
++      const { status, sellers } = marketSample.value;
++      if (status === "empty") {
++        return isThai.value
++          ? "ไม่พบประกาศตามตัวกรองนี้ ยังสรุปราคาหรือความต้องการไม่ได้"
++          : "No matches for these filters. Value and demand are unknown.";
++      }
++      if (status === "thin") {
++        return isThai.value
++          ? `ตัวอย่างน้อย (ผู้ขายที่โหลดแล้ว ${sellers} ราย) ราคาที่เห็นคือราคาตั้งขาย`
++          : `Thin sample (${sellers} priced sellers loaded). Prices are asking prices.`;
++      }
++      return isThai.value
++        ? `ราคาตั้งขายจากผู้ขายในตัวอย่าง ${sellers} ราย`
++        : `Asking prices from ${sellers} sampled sellers.`;
++    });
+ 
+     const showBrowser = inject<(url: string) => void>("builtin-browser")!;
+ 
+@@ -199,7 +248,11 @@ export default defineComponent({
      function makeTradeLink() {
        return searchResult.value
          ? `https://${getTradeEndpoint()}/trade2/search/poe2/${props.filters.trade.league}/${searchResult.value.id}`
@@ -577,6 +722,69 @@ index 13ed91b..ebecec3 100644
      }
  
      // Shift Key Detection
+@@ -230,6 +283,10 @@ export default defineComponent({
+     return {
+       t,
+       list: searchResult,
++      isThai,
++      marketSample,
++      marketMessage,
++      loosenFilter: computed(() => broadeningCandidate(props.stats)),
+       groupedResults: computed(() => {
+         if (!slowdown.isReady.value) {
+           return Array<undefined>(SHOW_RESULTS);
+diff --git a/renderer/src/web/price-check/trade/market-sample.ts b/renderer/src/web/price-check/trade/market-sample.ts
+new file mode 100644
+index 0000000..2f102bb
+--- /dev/null
++++ b/renderer/src/web/price-check/trade/market-sample.ts
+@@ -0,0 +1,35 @@
++import type { PricingResult } from "./pathofexile-trade";
++import type { StatFilter } from "../filters/interfaces";
++
++type Listing = Pick<
++  PricingResult,
++  "accountName" | "priceAmount" | "priceCurrency" | "isMine" | "gone"
++>;
++
++export function summarizeMarketSample(
++  total: number,
++  listings: readonly Listing[],
++) {
++  const sellers = new Set<string>();
++  for (const listing of listings) {
++    if (
++      listing.accountName &&
++      !listing.isMine &&
++      !listing.gone &&
++      Number.isFinite(listing.priceAmount) &&
++      listing.priceAmount > 0
++    ) {
++      sellers.add(listing.accountName);
++    }
++  }
++  const status =
++    total === 0 ? "empty" : total <= 5 || sellers.size < 3 ? "thin" : "sample";
++  return { status, sellers: sellers.size };
++}
++
++export function broadeningCandidate<
++  T extends Pick<StatFilter, "disabled" | "not">,
++>(stats: readonly T[]): T | undefined {
++  const enabled = stats.filter((stat) => !stat.disabled && !stat.not);
++  return enabled.length >= 2 ? enabled.at(-1) : undefined;
++}
+diff --git a/renderer/src/web/price-check/trade/trade-api.ts b/renderer/src/web/price-check/trade/trade-api.ts
+index fb2fbf1..d407256 100644
+--- a/renderer/src/web/price-check/trade/trade-api.ts
++++ b/renderer/src/web/price-check/trade/trade-api.ts
+@@ -128,5 +128,5 @@ export function useTradeApi() {
+     }
+   }
+ 
+-  return { error, searchResult, groupedResults, search };
++  return { error, searchResult, groupedResults, fetchResults, search };
+ }
 diff --git a/renderer/src/web/price-check/trade/trade-search-link.ts b/renderer/src/web/price-check/trade/trade-search-link.ts
 new file mode 100644
 index 0000000..56c1e79

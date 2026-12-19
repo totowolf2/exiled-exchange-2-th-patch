@@ -1,9 +1,9 @@
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..1b76474
+index 0000000..7a88d0f
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,171 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -47,6 +47,22 @@ index 0000000..1b76474
 +      recommendTradeFilters(category, ItemRarity.Rare, false, stats),
 +    ).toEqual([true, true, false]);
 +    expect(stats).toEqual(before);
++  });
++
++  it("uses total DPS for an identified rare one-handed sword", () => {
++    const stats = [
++      candidate("item.total_dps", 86),
++      candidate("item.physical_dps", 81),
++      candidate("item.aps", 1.45),
++    ];
++    expect(
++      recommendTradeFilters(
++        ItemCategory.OneHandedSword,
++        ItemRarity.Rare,
++        false,
++        stats,
++      ),
++    ).toEqual([true, false, false]);
 +  });
 +
 +  it("ignores hidden, absent and invalid rolls", () => {
@@ -296,10 +312,10 @@ index b8d51ae..2ff372a 100644
    },
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
-index 0000000..72235db
+index 0000000..199a702
 --- /dev/null
 +++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,68 @@
 +import { ItemCategory } from "@/parser/meta";
 +import { ItemRarity } from "@/parser/ParsedItem";
 +import type { StatFilter } from "./interfaces";
@@ -342,6 +358,9 @@ index 0000000..72235db
 +  switch (category) {
 +    case ItemCategory.Crossbow:
 +      ids = CROSSBOW_IDS;
++      break;
++    case ItemCategory.OneHandedSword:
++      ids = ["item.total_dps"];
 +      break;
 +    case ItemCategory.Trap:
 +      ids = TRAP_IDS;

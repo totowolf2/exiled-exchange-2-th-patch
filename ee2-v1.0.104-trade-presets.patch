@@ -243,10 +243,10 @@ index 0000000..feb0b0f
 +});
 diff --git a/renderer/specs/web/price-check/craft-value.test.ts b/renderer/specs/web/price-check/craft-value.test.ts
 new file mode 100644
-index 0000000..caee87a
+index 0000000..c2378bd
 --- /dev/null
 +++ b/renderer/specs/web/price-check/craft-value.test.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,190 @@
 +import { describe, expect, it } from "vitest";
 +import { ItemCategory, ItemRarity } from "@/parser";
 +import { createTestItem } from "@specs/helper";
@@ -307,7 +307,9 @@ index 0000000..caee87a
 +      listing("low", 100, 30),
 +      listing("other", 1, 70, "divine"),
 +    ];
-+    expect(estimateCraftValue(item, advice, matching)?.market).toEqual({
++    const result = estimateCraftValue(item, advice, matching);
++    expect(result?.status).toBe("unclear");
++    expect(result?.market).toMatchObject({
 +      percent: 50,
 +      before: 10,
 +      after: 15,
@@ -350,6 +352,89 @@ index 0000000..caee87a
 +      rune,
 +    ];
 +    expect(estimateCraftValue(item, advice, matching)?.market).toBeUndefined();
++  });
++});
++
++describe("selecting the best supported crafting target", () => {
++  const boots = {
++    ...item,
++    category: ItemCategory.Boots,
++    info: { ...item.info, name: "Rawhide Boots", refName: "Rawhide Boots" },
++  };
++  const bootAdvice = getCraftAdvice(boots, []);
++  function bootListing(
++    name: string,
++    price: number,
++    movement?: number,
++    life?: number,
++  ) {
++    const entry = listing(name, price, life);
++    entry.craftComparable.base = boots.info.refName;
++    if (movement !== undefined) {
++      entry.craftComparable.mods.push({
++        group: "explicit",
++        hash: "explicit.stat_2250533757",
++        text: `เพิ่มความเร็วในการเคลื่อนที่ ${movement}%`,
++      });
++    }
++    return entry;
++  }
++
++  it("compares both eligible targets and ignores listings with both upgrades", () => {
++    const listings = [
++      bootListing("a", 9),
++      bootListing("b", 10),
++      bootListing("c", 11),
++      bootListing("d", 12, 25),
++      bootListing("e", 13, 26),
++      bootListing("f", 14, 27),
++      bootListing("g", 19, undefined, 60),
++      bootListing("h", 20, undefined, 62),
++      bootListing("i", 21, undefined, 64),
++      bootListing("both", 999, 30, 90),
++    ];
++    const estimate = estimateCraftValue(boots, bootAdvice, listings);
++    expect(estimate).toMatchObject({
++      status: "recommended",
++      compared: 2,
++      target: { ref: "# to maximum Life" },
++      market: { percent: 100, before: 10, after: 20, afterCount: 3 },
++    });
++  });
++
++  it("prefers a repeatable uplift over a larger but noisy median", () => {
++    const listings = [
++      bootListing("a", 9),
++      bootListing("b", 10),
++      bootListing("c", 12),
++      bootListing("d", 2, 25),
++      bootListing("e", 25, 26),
++      bootListing("f", 120, 27),
++      bootListing("g", 15, undefined, 60),
++      bootListing("h", 16, undefined, 62),
++      bootListing("i", 17, undefined, 64),
++    ];
++    // The movement-speed group looks better by median, but falls below
++    // the stable option when the favorable quotes are removed.
++    listings[4].priceAmount = 18;
++    expect(estimateCraftValue(boots, bootAdvice, listings)).toMatchObject({
++      status: "recommended",
++      target: { ref: "# to maximum Life" },
++    });
++  });
++
++  it("shows no recommendation if the comparable upgrades list for less", () => {
++    const listings = [
++      bootListing("a", 9),
++      bootListing("b", 10),
++      bootListing("c", 11),
++      bootListing("d", 5, 25),
++      bootListing("e", 6, 26),
++      bootListing("f", 7, 27),
++    ];
++    expect(estimateCraftValue(boots, bootAdvice, listings)?.status).toBe(
++      "no-uplift",
++    );
 +  });
 +});
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
@@ -1571,60 +1656,87 @@ index b8d51ae..a39c129 100644
    },
 diff --git a/renderer/src/web/price-check/craft/CraftAdvice.vue b/renderer/src/web/price-check/craft/CraftAdvice.vue
 new file mode 100644
-index 0000000..15c79a3
+index 0000000..dcdaa44
 --- /dev/null
 +++ b/renderer/src/web/price-check/craft/CraftAdvice.vue
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,244 @@
 +<template>
-+  <details
++  <section
 +    v-if="advice"
 +    :key="item.rawText"
 +    class="mb-2 rounded bg-gray-800 px-2 py-1 text-xs"
 +  >
-+    <summary class="cursor-pointer">
-+      {{ thai ? "แนวทางคราฟต์ก่อนขาย" : "Craft or sell" }}
-+      <strong v-if="estimate?.market" class="ml-1">
-+        {{ formatMargin(estimate.market.percent) }}% ·
-+        {{ thai ? estimate.target.th : estimate.target.en }}
-+      </strong>
-+    </summary>
-+    <div v-if="estimate" class="mt-1">
-+      <p>
-+        {{ thai ? "ม็อดที่ควรลองเทียบ" : "Upgrade to compare" }} ·
-+        {{ thai ? estimate.target.th : estimate.target.en }}
++    <div aria-live="polite">
++      <p class="font-semibold">
++        {{ thai ? "แนวทางคราฟต์ก่อนขาย" : "Craft or sell" }}
 +      </p>
-+      <template v-if="estimate.market">
-+        <p class="font-semibold">
-+          {{
-+            thai
-+              ? "ส่วนต่างราคาประกาศโดยประมาณ"
-+              : "Estimated asking-price difference"
-+          }}
++      <template v-if="estimate">
++        <p
++          v-if="estimate.status === 'recommended' && estimate.market"
++          class="mt-1 font-semibold text-green-300"
++        >
++          {{ thai ? "แนะนำ" : "Recommended" }} ·
++          {{ thai ? estimate.target.th : estimate.target.en }} ·
 +          {{ formatMargin(estimate.market.percent) }}%
 +        </p>
-+        <p class="text-gray-400">
-+          {{ estimate.market.before }} → {{ estimate.market.after }}
-+          {{ estimate.market.currency }} · {{ thai ? "ผู้ขาย" : "sellers" }}
-+          {{ estimate.market.beforeCount }} / {{ estimate.market.afterCount }}
-+        </p>
-+        <p class="text-gray-400">
++        <p
++          v-else-if="estimate.status === 'unclear'"
++          class="mt-1 text-yellow-300"
++        >
 +          {{
 +            thai
-+              ? "เทียบจากประกาศเบสเดียวกัน ม็อดอื่นอาจต่างและตัวเลขยังไม่หักงบคราฟต์"
-+              : "Same-base listings can differ in other mods. Crafting costs are excluded."
++              ? "ราคามีแนวโน้มขึ้น แต่ตัวอย่างยังไม่นิ่ง"
++              : "Higher asking prices, but the comparison is unstable"
++          }}
++          · {{ thai ? estimate.target.th : estimate.target.en }}
++          <template v-if="estimate.market">
++            · {{ formatMargin(estimate.market.percent) }}%</template
++          >
++        </p>
++        <p
++          v-else-if="estimate.status === 'no-uplift'"
++          class="mt-1 text-gray-400"
++        >
++          {{
++            thai
++              ? "ยังไม่พบส่วนเพิ่มราคาจากม็อดที่มีของเทียบ"
++              : "No price uplift found for the upgrades with enough comparisons."
 +          }}
 +        </p>
++        <p v-else class="mt-1 text-gray-400">
++          {{
++            thai
++              ? "ยังมีของเทียบไม่พอประเมินเปอร์เซ็นต์"
++              : "Too few comparable listings to estimate a percentage."
++          }}
++          · {{ thai ? estimate.target.th : estimate.target.en }}
++        </p>
++        <template v-if="estimate.market && estimate.status !== 'no-uplift'">
++          <p class="text-gray-400">
++            {{ thai ? "ราคากลางของประกาศ" : "Median asking prices" }}
++            {{ estimate.market.before }} → {{ estimate.market.after }}
++            {{ estimate.market.currency }} · {{ thai ? "ผู้ขาย" : "sellers" }}
++            {{ estimate.market.beforeCount }}/{{ estimate.market.afterCount }}
++          </p>
++          <p class="text-gray-400">
++            {{
++              thai
++                ? "เปรียบเทียบประกาศก่อนหักต้นทุน ม็อดอื่นของแต่ละชิ้นอาจต่างกัน"
++                : "Asking-price comparison before crafting costs. Other rolls may differ."
++            }}
++          </p>
++        </template>
 +      </template>
-+      <p v-else class="text-gray-400">
-+        {{
-+          thai
-+            ? "ของเทียบก่อนและหลังเพิ่มม็อดไม่พอสำหรับคำนวณเปอร์เซ็นต์"
-+            : "Too few comparable listings with and without the target to estimate a percentage."
-+        }}
-+      </p>
++      <p v-else class="mt-1">{{ message }}</p>
 +    </div>
-+    <p class="mt-1">{{ message }}</p>
-+    <template v-if="advice.kind === 'gear' || advice.kind === 'base'">
++    <details
++      v-if="advice.kind === 'gear' || advice.kind === 'base'"
++      class="mt-1"
++    >
++      <summary class="cursor-pointer">
++        {{ thai ? "รายละเอียดและงบคราฟต์" : "Crafting details and budget" }}
++      </summary>
++      <p class="mt-1">{{ message }}</p>
 +      <p v-if="advice.kind === 'gear'" class="mt-1 text-gray-400">
 +        {{ thai ? "ช่องว่าง" : "Open slots" }} · Prefix
 +        {{ advice.openPrefixes }} · Suffix {{ advice.openSuffixes }}
@@ -1669,17 +1781,13 @@ index 0000000..15c79a3
 +            : "Asking prices and entered budget do not account for failed attempts."
 +        }}
 +      </p>
-+      <button class="btn mt-1" type="button" @click="openCoE(item)">
-+        {{ thai ? "จำลองใน Craft of Exile" : "Simulate in Craft of Exile" }}
-+      </button>
-+    </template>
-+  </details>
++    </details>
++  </section>
 +</template>
 +
 +<script setup lang="ts">
 +import { computed, reactive, watch } from "vue";
 +import type { ParsedItem } from "@/parser";
-+import { openCoE } from "@/web/item-check/hotkeyable-actions";
 +import type { StatFilter } from "../filters/interfaces";
 +import { estimateCraftValue } from "./craft-value";
 +import type { PricingResult } from "../trade/pathofexile-trade";
@@ -1921,10 +2029,10 @@ index 0000000..82f3af5
 +}
 diff --git a/renderer/src/web/price-check/craft/craft-value.ts b/renderer/src/web/price-check/craft/craft-value.ts
 new file mode 100644
-index 0000000..c95ae8e
+index 0000000..fbc3b0c
 --- /dev/null
 +++ b/renderer/src/web/price-check/craft/craft-value.ts
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,256 @@
 +import { ItemCategory, ItemRarity } from "@/parser";
 +import type { ParsedItem } from "@/parser";
 +import { ARMOUR } from "@/parser/meta";
@@ -2023,13 +2131,28 @@ index 0000000..c95ae8e
 +
 +const MIN_SELLERS = 3;
 +
-+function median(values: Iterable<number>) {
-+  const sorted = Array.from(values).sort((a, b) => a - b);
++function median(sorted: readonly number[]) {
 +  return (
-+    (sorted[Math.floor((sorted.length - 1) / 2)] +
-+      sorted[Math.floor(sorted.length / 2)]) /
-+    2
++    sorted[Math.floor((sorted.length - 1) / 2)] / 2 +
++    sorted[Math.floor(sorted.length / 2)] / 2
 +  );
++}
++
++interface MarketComparison {
++  target: Target;
++  market: {
++    percent: number;
++    conservativePercent: number;
++    before: number;
++    after: number;
++    currency: string;
++    beforeCount: number;
++    afterCount: number;
++  };
++}
++
++function matchesTarget(hash: string, target: Target) {
++  return hash.split(".").at(-1) === target.hash;
 +}
 +
 +export function estimateCraftValue(
@@ -2039,6 +2162,7 @@ index 0000000..c95ae8e
 +) {
 +  const choices = craftValueTargets(item, advice);
 +  if (!choices.length) return undefined;
++  const comparisons: MarketComparison[] = [];
 +  for (const target of choices) {
 +    const byCurrency = new Map<
 +      string,
@@ -2060,9 +2184,16 @@ index 0000000..c95ae8e
 +        gear.sockets !== (item.augmentSockets?.current ?? 0)
 +      )
 +        continue;
-+      const mod = gear.mods.find(
-+        ({ hash }) => hash.split(".").at(-1) === target.hash,
-+      );
++      // Do not attribute another eligible upgrade to this target.
++      if (
++        gear.mods.some(({ hash }) =>
++          choices.some(
++            (other) => other !== target && matchesTarget(hash, other),
++          ),
++        )
++      )
++        continue;
++      const mod = gear.mods.find(({ hash }) => matchesTarget(hash, target));
 +      if (mod) {
 +        if (!["explicit", "crafted", "desecrated"].includes(mod.group))
 +          continue;
@@ -2100,21 +2231,63 @@ index 0000000..c95ae8e
 +      );
 +    const sample = samples[0];
 +    if (!sample) continue;
-+    const before = median(sample.before.values());
-+    const after = median(sample.after.values());
-+    return {
++    const basePrices = [...sample.before.values()].sort((a, b) => a - b);
++    const upgradedPrices = [...sample.after.values()].sort((a, b) => a - b);
++    const before = median(basePrices);
++    const after = median(upgradedPrices);
++    const percent = (after / before - 1) * 100;
++    // Sensitivity check: discard the most favorable seller from each side.
++    // This is a robustness check, not a statistical confidence interval.
++    const conservativePercent =
++      (median(upgradedPrices.slice(0, -1)) / median(basePrices.slice(1)) - 1) *
++      100;
++    if (!Number.isFinite(percent) || !Number.isFinite(conservativePercent))
++      continue;
++    comparisons.push({
 +      target,
 +      market: {
-+        percent: ((after - before) / before) * 100,
++        percent,
++        conservativePercent,
 +        before,
 +        after,
 +        currency: sample.currency,
 +        beforeCount: sample.before.size,
 +        afterCount: sample.after.size,
 +      },
-+    };
++    });
 +  }
-+  return { target: choices[0], market: undefined };
++  const byUplift = (a: MarketComparison, b: MarketComparison) =>
++    b.market.percent - a.market.percent ||
++    b.market.conservativePercent - a.market.conservativePercent ||
++    Math.min(b.market.beforeCount, b.market.afterCount) -
++      Math.min(a.market.beforeCount, a.market.afterCount);
++  const supported = comparisons
++    .filter(
++      ({ market }) => market.percent > 0 && market.conservativePercent > 0,
++    )
++    .sort(byUplift)[0];
++  if (supported)
++    return {
++      ...supported,
++      status: "recommended" as const,
++      compared: comparisons.length,
++    };
++
++  const best = comparisons.sort(byUplift)[0];
++  if (best)
++    return {
++      ...best,
++      status:
++        best.market.percent > 0 ? ("unclear" as const) : ("no-uplift" as const),
++      compared: comparisons.length,
++    };
++
++  return {
++    target: choices[0],
++    market: undefined,
++    status: "insufficient" as const,
++    compared: 0,
++  };
 +}
 diff --git a/renderer/src/web/price-check/filters/create-stat-filters.ts b/renderer/src/web/price-check/filters/create-stat-filters.ts
 index 0a5e9e0..89e71dd 100644

@@ -18,10 +18,10 @@ index 157d8de..d0ce4f2 100644
 +{"ref": "Grants Skill: Shrapnel Trap", "better": 0, "matchers": [{"string": "ให้สกิล: กับดักสะเก็ดระเบิด"}, {"string": "ให้สกิล: <size:37>{กับดักสะเก็ดระเบิด}"}], "trade": {"ids": null}}
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
-index 0000000..f5ecc3a
+index 0000000..7de2adc
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/market-sample.test.ts
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,102 @@
 +import { ItemCategory } from "@/parser/meta";
 +import { describe, expect, it } from "vitest";
 +import {
@@ -114,12 +114,22 @@ index 0000000..f5ecc3a
 +    broadeningCandidate([resists, life, evasion], ItemCategory.BodyArmour),
 +  ).toBe(resists);
 +});
++
++it("preserves caster ring anchors when loosening its resistance filter", () => {
++  const cast = { disabled: false, statRef: "#% increased Cast Speed" };
++  const spell = { disabled: false, statRef: "#% increased Spell Damage" };
++  const resists = { disabled: false, statRef: "#% total Elemental Resistance" };
++  expect(broadeningCandidate([resists, cast, spell], ItemCategory.Ring)).toBe(
++    resists,
++  );
++  expect(broadeningCandidate([cast, spell], ItemCategory.Ring)).toBeUndefined();
++});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..71cca35
+index 0000000..dddd42d
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,510 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -501,6 +511,135 @@ index 0000000..71cca35
 +    ),
 +  ).toEqual([true, true, false, false, false, false]);
 +});
++
++describe("equipment profile audit", () => {
++  const affix = (statRef: string, id = "explicit.stat_1", value = 30) => ({
++    ...candidate(id, value),
++    statRef,
++  });
++  const life = affix("+# total maximum Life");
++  const resists = affix("#% total Elemental Resistance");
++  const flatAttack = affix("Adds # to # Physical Damage to Attacks");
++  const attackSpeed = affix("#% increased Attack Speed");
++  const castSpeed = affix("#% increased Cast Speed");
++  const spellDamage = affix("#% increased Spell Damage");
++  const spellLevel = affix("# to Level of all Spell Skills");
++  const manaRegen = affix("#% increased Mana Regeneration Rate");
++  const strength = affix("# to Strength");
++  const armour = { ...candidate("item.armour", 200), statRef: "" };
++  const es = { ...candidate("item.energy_shield", 200), statRef: "" };
++  const filler = affix("# to Light Radius");
++
++  it.each([
++    [
++      "life helmet",
++      ItemCategory.Helmet,
++      [armour, life, resists, filler],
++      [true, true, true, false],
++    ],
++    [
++      "pure ES helmet",
++      ItemCategory.Helmet,
++      [es, life, resists, filler],
++      [true, false, true, false],
++    ],
++    [
++      "attack gloves",
++      ItemCategory.Gloves,
++      [castSpeed, flatAttack, attackSpeed, life, resists],
++      [false, true, true, true, true],
++    ],
++    [
++      "attack ring",
++      ItemCategory.Ring,
++      [castSpeed, flatAttack, attackSpeed, life, resists, manaRegen],
++      [false, true, true, true, true, false],
++    ],
++    [
++      "caster ring",
++      ItemCategory.Ring,
++      [flatAttack, castSpeed, spellDamage, resists, manaRegen],
++      [false, true, true, true, true],
++    ],
++    [
++      "defensive ring",
++      ItemCategory.Ring,
++      [life, resists, strength, filler],
++      [true, true, true, false],
++    ],
++    [
++      "belt",
++      ItemCategory.Belt,
++      [life, resists, strength, filler],
++      [true, true, true, false],
++    ],
++    [
++      "quiver",
++      ItemCategory.Quiver,
++      [
++        flatAttack,
++        attackSpeed,
++        affix("#% increased Damage with Bows"),
++        castSpeed,
++      ],
++      [true, true, true, false],
++    ],
++    [
++      "wand",
++      ItemCategory.Wand,
++      [spellLevel, spellDamage, castSpeed, flatAttack],
++      [true, true, true, false],
++    ],
++    [
++      "staff",
++      ItemCategory.Staff,
++      [spellLevel, spellDamage, castSpeed, flatAttack],
++      [true, true, true, false],
++    ],
++    [
++      "focus",
++      ItemCategory.Focus,
++      [spellLevel, spellDamage, castSpeed, es, resists],
++      [true, true, true, true, true],
++    ],
++    [
++      "sceptre",
++      ItemCategory.Sceptre,
++      [
++        affix("# to Spirit"),
++        affix("# to Level of all Minion Skills"),
++        attackSpeed,
++      ],
++      [true, true, false],
++    ],
++    [
++      "attack jewel",
++      ItemCategory.Jewel,
++      [flatAttack, attackSpeed, castSpeed, filler],
++      [true, true, false, false],
++    ],
++  ] as const)(
++    "uses coherent filters for %s",
++    (_, category, stats, selected) => {
++      expect(
++        recommendTradeFilters(category, ItemRarity.Rare, false, stats),
++      ).toEqual(selected);
++    },
++  );
++
++  it("only requires one flat damage line for a ring and one resistance summary", () => {
++    const stats = [
++      flatAttack,
++      affix("Adds # to # Fire damage to Attacks"),
++      attackSpeed,
++      resists,
++      affix("#% to Cold Resistance"),
++    ];
++    expect(
++      recommendTradeFilters(ItemCategory.Ring, ItemRarity.Rare, false, stats),
++    ).toEqual([true, false, true, true, false]);
++  });
++});
 diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
 index ffb56ee..a313bf1 100644
 --- a/renderer/src/parser/Parser.ts
@@ -790,10 +929,10 @@ index 0a5e9e0..6679346 100644
        const filteredSources = mod.sources.filter((source) => {
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
-index 0000000..225a5f1
+index 0000000..40ebc2a
 --- /dev/null
 +++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,407 @@
 +import { ItemCategory, MARTIAL_WEAPON } from "@/parser/meta";
 +import { ItemRarity } from "@/parser/ParsedItem";
 +import type { StatFilter } from "./interfaces";
@@ -828,7 +967,11 @@ index 0000000..225a5f1
 +
 +type Matchable = Pick<Candidate, "tradeId" | "statRef">;
 +type Rule = string | RegExp;
-+type Profile = { core: readonly Rule[]; support: readonly Rule[][] };
++type Profile = {
++  core: readonly Rule[];
++  support: readonly Rule[][];
++  coreGroups?: readonly Rule[][];
++};
 +
 +const ATTACK_CRIT = [
 +  "#% to Critical Hit Chance",
@@ -863,6 +1006,28 @@ index 0000000..225a5f1
 +const SKILL_LEVEL = /^# to Level of all .+Skills?(?: Gems)?$/;
 +const RARITY = "#% increased Rarity of Items found";
 +
++const FLAT_ATTACK =
++  /^Adds # to # (?:Physical|Fire|Cold|Lightning|Chaos) Damage(?: to Attacks)?$/i;
++const ATTACK_SPEED = "#% increased Attack Speed";
++const CAST_SPEED = "#% increased Cast Speed";
++const MANA = ["+# total maximum Mana", "# to maximum Mana"];
++const ATTRIBUTES = [
++  "+# total to all Attributes",
++  /^\+?# (?:total )?to (?:Strength|Dexterity|Intelligence)$/,
++];
++const MANA_REGEN = ["#% increased Mana Regeneration Rate"];
++const SPELL_DAMAGE = [
++  "#% increased Spell Damage",
++  /^#% increased (?:Fire|Cold|Lightning|Chaos|Physical) Spell Damage$/,
++];
++const SPELL_LEVEL = /^# to Level of all (?:.+ )?Spell Skills?(?: Gems)?$/;
++const ATTACK_LEVEL =
++  /^# to Level of all (?:Attack|Melee|Projectile|Strike|Slam) Skills?(?: Gems)?$/;
++const FLAT_GROUP = [FLAT_ATTACK];
++const ATTACK_ACCESSORY = [[ATTACK_LEVEL], FLAT_GROUP, [ATTACK_SPEED]];
++const CAST_ACCESSORY = [[CAST_SPEED], SPELL_DAMAGE, [SPELL_LEVEL]];
++const LIFE_RESIST = [MAX_LIFE, RESISTANCE];
++
 +function matches(stat: Matchable, rules: readonly Rule[]) {
 +  return rules.some((rule) =>
 +    typeof rule === "string"
@@ -871,7 +1036,26 @@ index 0000000..225a5f1
 +  );
 +}
 +
-+function profile(category: ItemCategory | undefined): Profile | undefined {
++function profile(
++  category: ItemCategory | undefined,
++  stats: readonly Matchable[] = [],
++): Profile | undefined {
++  const has = (rule: Rule) => stats.some((stat) => matches(stat, [rule]));
++  const firstLane = stats.find((stat) =>
++    matches(stat, [...ATTACK_ACCESSORY.flat(), ...CAST_ACCESSORY.flat()]),
++  );
++  const presentGroups = (groups: readonly Rule[][]) =>
++    groups.filter((group) => stats.some((stat) => matches(stat, group))).length;
++  const attackSignals = presentGroups(ATTACK_ACCESSORY);
++  const casterSignals = presentGroups(CAST_ACCESSORY);
++  const caster =
++    casterSignals > attackSignals ||
++    (casterSignals === attackSignals &&
++      firstLane !== undefined &&
++      matches(firstLane, CAST_ACCESSORY.flat()));
++  const hasEnergyShield = has("item.energy_shield");
++  const hasLifeDefence = has("item.armour") || has("item.evasion_rating");
++
 +  switch (category) {
 +    case ItemCategory.Crossbow:
 +      return {
@@ -895,6 +1079,98 @@ index 0000000..225a5f1
 +      return {
 +        core: BODY_DEFENCES,
 +        support: [MAX_LIFE, RESISTANCE, EVASION_DEFLECTION, ARMOUR_DEFLECTION],
++      };
++    case ItemCategory.Helmet:
++      return {
++        core: BODY_DEFENCES,
++        support: [
++          ...(hasEnergyShield && !hasLifeDefence
++            ? [RESISTANCE, MANA]
++            : LIFE_RESIST),
++          ATTACK_CRIT,
++          [RARITY],
++        ],
++      };
++    case ItemCategory.Gloves:
++    case ItemCategory.Ring:
++    case ItemCategory.Jewel:
++    case ItemCategory.AbyssJewel: {
++      const groups = caster ? CAST_ACCESSORY : ATTACK_ACCESSORY;
++      const hasBuild = firstLane !== undefined;
++      return {
++        core: hasBuild
++          ? groups.flat()
++          : category === ItemCategory.Gloves
++            ? BODY_DEFENCES
++            : [...MAX_LIFE, ...RESISTANCE],
++        coreGroups: hasBuild
++          ? groups
++          : category === ItemCategory.Gloves
++            ? undefined
++            : LIFE_RESIST,
++        support: [
++          ...(category === ItemCategory.Gloves && hasBuild
++            ? [BODY_DEFENCES]
++            : []),
++          ...LIFE_RESIST,
++          ...(caster ? [MANA, MANA_REGEN] : []),
++          ...(category === ItemCategory.Gloves && hasBuild && !caster
++            ? [ATTACK_CRIT, ATTACK_CRIT_DAMAGE]
++            : []),
++          ATTRIBUTES,
++          [RARITY],
++        ],
++      };
++    }
++    case ItemCategory.Belt:
++      return {
++        core: [...MAX_LIFE, ...RESISTANCE],
++        support: [
++          ATTRIBUTES,
++          [
++            "#% increased Flask Charges gained",
++            "#% increased Life Flask Charges gained",
++          ],
++        ],
++      };
++    case ItemCategory.Quiver: {
++      const groups = [
++        [ATTACK_LEVEL],
++        FLAT_GROUP,
++        ["#% increased Damage with Bows"],
++        [ATTACK_SPEED],
++      ];
++      return {
++        core: groups.flat(),
++        coreGroups: groups,
++        support: [
++          ATTACK_CRIT,
++          ATTACK_CRIT_DAMAGE,
++          ["#% increased Projectile Speed"],
++        ],
++      };
++    }
++    case ItemCategory.Wand:
++    case ItemCategory.Staff:
++    case ItemCategory.Focus:
++      return {
++        core: [SPELL_LEVEL, ...SPELL_DAMAGE, CAST_SPEED],
++        coreGroups: CAST_ACCESSORY,
++        support: [
++          ...(category === ItemCategory.Focus
++            ? [["item.energy_shield"], RESISTANCE]
++            : []),
++          [
++            "#% increased Critical Hit Chance for Spells",
++            "#% to Spell Critical Hit Chance",
++          ],
++          MANA,
++        ],
++      };
++    case ItemCategory.Sceptre:
++      return {
++        core: ["item.spirit", "# to Spirit", "# to Level of all Minion Skills"],
++        support: [["Minions deal #% increased Damage"], MANA],
 +      };
 +    case ItemCategory.Boots:
 +      return {
@@ -927,17 +1203,21 @@ index 0000000..225a5f1
 +export function isCoreTradeFilter(
 +  category: ItemCategory | undefined,
 +  stat: Matchable,
++  stats: readonly Matchable[] = [],
 +): boolean {
-+  const rules = profile(category);
++  const rules = profile(category, stats);
 +  return rules !== undefined && matches(stat, rules.core);
 +}
 +
 +export function tradeSupportPriority(
 +  category: ItemCategory | undefined,
 +  stat: Matchable,
++  stats: readonly Matchable[] = [],
 +): number {
 +  const index =
-+    profile(category)?.support.findIndex((group) => matches(stat, group)) ?? -1;
++    profile(category, stats)?.support.findIndex((group) =>
++      matches(stat, group),
++    ) ?? -1;
 +  return index < 0 ? Infinity : index;
 +}
 +
@@ -987,8 +1267,21 @@ index 0000000..225a5f1
 +      a.tier - b.tier ||
 +      a.index - b.index,
 +  );
-+  const rules = profile(category);
-+  const core = ranked.filter(({ stat }) => isCoreTradeFilter(category, stat));
++  const rules = profile(
++    category,
++    ranked.map(({ stat }) => stat),
++  );
++  const core = ranked.filter(({ stat }) => rules && matches(stat, rules.core));
++  if (rules?.coreGroups) {
++    const picks = new Set(
++      rules.coreGroups.map((group) =>
++        core.find(({ stat }) => matches(stat, group)),
++      ),
++    );
++    for (let index = core.length - 1; index >= 0; index--) {
++      if (!picks.has(core[index])) core.splice(index, 1);
++    }
++  }
 +  if (category === ItemCategory.Amulet) {
 +    const topSkill = core.find(({ stat }) => matches(stat, [SKILL_LEVEL]));
 +    for (let index = core.length - 1; index >= 0; index--) {
@@ -1004,6 +1297,10 @@ index 0000000..225a5f1
 +  if (core.length && rules) {
 +    for (const alternatives of rules.support) {
 +      if (
++        (category === ItemCategory.Gloves &&
++          alternatives === MAX_LIFE &&
++          core.some(({ stat }) => matches(stat, ["item.energy_shield"])) &&
++          core.every(({ stat }) => matches(stat, ["item.energy_shield"]))) ||
 +        (alternatives === EVASION_DEFLECTION &&
 +          !core.some(({ stat }) => matches(stat, ["item.evasion_rating"]))) ||
 +        (alternatives === ARMOUR_DEFLECTION &&
@@ -1154,10 +1451,10 @@ index 13ed91b..af8a924 100644
            return Array<undefined>(SHOW_RESULTS);
 diff --git a/renderer/src/web/price-check/trade/market-sample.ts b/renderer/src/web/price-check/trade/market-sample.ts
 new file mode 100644
-index 0000000..080a619
+index 0000000..96a3dc5
 --- /dev/null
 +++ b/renderer/src/web/price-check/trade/market-sample.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,57 @@
 +import type { PricingResult } from "./pathofexile-trade";
 +import type { ItemCategory } from "@/parser/meta";
 +import {
@@ -1200,10 +1497,14 @@ index 0000000..080a619
 +  if (enabled.length < 2) return undefined;
 +  let candidate: T | undefined;
 +  let priority = -1;
-+  for (const stat of enabled) {
-+    const match = { tradeId: stat.tradeId ?? [], statRef: stat.statRef };
-+    if (isCoreTradeFilter(category, match)) continue;
-+    const rank = tradeSupportPriority(category, match);
++  const matches = enabled.map((stat) => ({
++    tradeId: stat.tradeId ?? [],
++    statRef: stat.statRef,
++  }));
++  for (const [index, stat] of enabled.entries()) {
++    const match = matches[index];
++    if (isCoreTradeFilter(category, match, matches)) continue;
++    const rank = tradeSupportPriority(category, match, matches);
 +    if (rank >= priority) {
 +      candidate = stat;
 +      priority = rank;

@@ -1,3 +1,16 @@
+diff --git a/renderer/public/data/th/client_strings.js b/renderer/public/data/th/client_strings.js
+index 309549c..a81d794 100644
+--- a/renderer/public/data/th/client_strings.js
++++ b/renderer/public/data/th/client_strings.js
+@@ -157,7 +157,7 @@ export default {
+   QUALITY_ANOMALOUS: /^Anomalous (.*)$/,
+   QUALITY_DIVERGENT: /^Divergent (.*)$/,
+   QUALITY_PHANTASMAL: /^Phantasmal (.*)$/,
+-  MODIFIER_LINE: /^(?<type>[^"]+)(?:\s+"(?<name>[^"]*)")?(?:\s*\(อันดับ: (?<tier>\d+)\))?(?:\s*\(ระดับ: (?<rank>\d+)\))?$/,
++  MODIFIER_LINE: /^(?<type>[^"]+)(?:\s+"(?<name>[^"]*)")?(?:\s+(?<type2>แตกร้าว|สามานย์|ที่ถูกคราฟท์))?(?:\s*\(อันดับ: (?<tier>\d+)\))?(?:\s*\(ระดับ: (?<rank>\d+)\))?$/,
+   MODIFIER_INCREASED: /^เพิ่มขึ้น (.*)%$/,
+   EATER_IMPLICIT: /^ม็อดแฝงผู้กลืนกินโลกา \((?<rank>.+)\)$/,
+   EXARCH_IMPLICIT: /^ม็อดแฝงอุปราชอาบเพลิง \((?<rank>.+)\)$/,
 diff --git a/renderer/public/data/th/stats.ndjson b/renderer/public/data/th/stats.ndjson
 index 157d8de..d0ce4f2 100644
 --- a/renderer/public/data/th/stats.ndjson
@@ -126,10 +139,10 @@ index 0000000..7de2adc
 +});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..dddd42d
+index 0000000..242a188
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,581 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -639,6 +652,77 @@ index 0000000..dddd42d
 +      recommendTradeFilters(ItemCategory.Ring, ItemRarity.Rare, false, stats),
 +    ).toEqual([true, false, true, true, false]);
 +  });
++});
++
++it("parses a Thai corrupted fractured Regalia Longsword with a rune and crafted levels", async () => {
++  setupTests();
++  await init("th");
++  const item = parseClipboard(`ชนิดไอเทม: ดาบสองมือ
++ความหายาก: แรร์
++Carrion Gutter
++Regalia Longsword
++--------
++ค่าคุณภาพ: +20% (augmented)
++ความเสียหายกายภาพ: 155-248 (augmented)
++ความเสียหายธาตุ: 44-60 (fire), 4-86 (lightning)
++โอกาสปะทะคริติคอล: 5.00%
++จำนวนครั้งการโจมตีต่อวินาที: 1.25
++--------
++ต้องการ: เลเวล 58, 102 (augmented) Str, 72 (augmented) Dex
++--------
++รู: S S
++--------
++เลเวลไอเทม: 82
++--------
++เพิ่มความเสียหาย กายภาพ 36% (rune)
++--------
++{ ม็อดแฝง }
++ชำระล้างเมื่อลงมือสังหาร
++--------
++{ ม็อดพรีฟิกซ์ "Arcing" (อันดับ: 5) — ความเสียหาย, ธาตุ, สายฟ้า, โจมตี }
++เสริมความเสียหาย สายฟ้า 4(1-6) ถึง 86(85-112)
++{ ม็อดพรีฟิกซ์ "Razor-sharp" สามานย์ (อันดับ: 3) — ความเสียหาย, กายภาพ, โจมตี }
++เสริมความเสียหาย กายภาพ 32(21-32) ถึง 48(36-54)
++{ ม็อดพรีฟิกซ์ "Scorching" (อันดับ: 5) — ความเสียหาย, ธาตุ, ไฟ, โจมตี }
++เสริมความเสียหาย ไฟ 44(36-49) ถึง 60(54-74)
++{ ม็อดซัฟฟิกซ์ "of the Leviathan" แตกร้าว (อันดับ: 2) — ค่าคุณสมบัติ }
++Strength +28(28-30)
++{ ม็อดซัฟฟิกซ์ "of Devouring" (อันดับ: 2) — มานา }
++ได้รับมานา 33(28-35) ต่อจำนวนศัตรูที่ถูกสังหาร
++{ ม็อดซัฟฟิกซ์ "of the Essence" ที่ถูกคราฟท์ (อันดับ: 1) — โจมตี }
++เลเวลของ สกิลโจมตี ทุกสกิล +3
++--------
++มีมลทิน
++--------
++ไอเทมแตกร้าว
++`)._unsafeUnwrap();
++  expect(item.category).toBe(ItemCategory.TwoHandedSword);
++  expect(item.isCorrupted).toBeTruthy();
++  expect(item.isFractured).toBeTruthy();
++  expect(item.newMods.map((mod) => mod.info.type)).toEqual(
++    expect.arrayContaining(["rune", "desecrated", "fractured", "crafted"]),
++  );
++  const { presets, active } = createPresets(item, createTestCreateOptions());
++  const { filters, stats } = presets.find((preset) => preset.id === active)!;
++  const recommended = recommendTradeFilters(
++    item.category,
++    item.rarity,
++    false,
++    stats,
++  );
++  stats.forEach((stat, index) => {
++    stat.disabled = !recommended[index];
++  });
++  const request = createTradeRequest(filters, stats, item);
++  expect(
++    request.query.filters?.equipment_filters?.filters.dps?.min,
++  ).toBeGreaterThan(0);
++  expect(
++    stats.some(
++      (stat) =>
++        stat.statRef === "# to Level of all Attack Skills" && !stat.disabled,
++    ),
++  ).toBe(true);
 +});
 diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
 index ffb56ee..a313bf1 100644

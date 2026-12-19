@@ -1,5 +1,5 @@
 diff --git a/renderer/public/data/th/client_strings.js b/renderer/public/data/th/client_strings.js
-index 309549c..a81d794 100644
+index 309549c..502fa7b 100644
 --- a/renderer/public/data/th/client_strings.js
 +++ b/renderer/public/data/th/client_strings.js
 @@ -157,7 +157,7 @@ export default {
@@ -7,7 +7,7 @@ index 309549c..a81d794 100644
    QUALITY_DIVERGENT: /^Divergent (.*)$/,
    QUALITY_PHANTASMAL: /^Phantasmal (.*)$/,
 -  MODIFIER_LINE: /^(?<type>[^"]+)(?:\s+"(?<name>[^"]*)")?(?:\s*\(อันดับ: (?<tier>\d+)\))?(?:\s*\(ระดับ: (?<rank>\d+)\))?$/,
-+  MODIFIER_LINE: /^(?<type>[^"]+)(?:\s+"(?<name>[^"]*)")?(?:\s+(?<type2>แตกร้าว|สามานย์|ที่ถูกคราฟท์))?(?:\s*\(อันดับ: (?<tier>\d+)\))?(?:\s*\(ระดับ: (?<rank>\d+)\))?$/,
++  MODIFIER_LINE: /^(?<type>[^"]+?)(?:\s+"(?<name>[^"]*)")?(?:\s+(?<type2>(?:(?:แตกร้าว|สามานย์|ที่ถูกคราฟท์)\s*)+))?(?:\s*\(อันดับ\s*:\s*(?<tier>\d+)\))?(?:\s*\(ระดับ\s*:\s*(?<rank>\d+)\))?$/,
    MODIFIER_INCREASED: /^เพิ่มขึ้น (.*)%$/,
    EATER_IMPLICIT: /^ม็อดแฝงผู้กลืนกินโลกา \((?<rank>.+)\)$/,
    EXARCH_IMPLICIT: /^ม็อดแฝงอุปราชอาบเพลิง \((?<rank>.+)\)$/,
@@ -29,6 +29,94 @@ index 157d8de..d0ce4f2 100644
  {"resolve": {"strat": "trivial-merge"}, "stats": [{"ref": "Skills have +# to Limit", "better": 1, "matchers": [{"string": "สกิล มีจำนวนจำกัด +#"}], "trade": {"ids": {"explicit": ["explicit.stat_2942704390"]}}, "id": "base_limit_+"}, {"ref": "Storm Skills have +# to Limit", "better": 1, "matchers": [{"string": "สกิลพายุ มีจำนวนจำกัด +#"}], "trade": {"ids": {"explicit": ["explicit.stat_4290456298"]}}, "id": "storm_skill_limit_+"}]}
  {"resolve": {"strat": "with-ref", "test": ["Sandstorm Visage", "Vestige of Darkness"]}, "stats": [{"ref": "Enemies in your Presence are Blinded", "better": 1, "matchers": [{"string": "ศัตรูในระยะปรากฏกายของคุณ ติดสถานะ ตาบอด"}], "trade": {"ids": {"explicit": ["explicit.stat_1464727508"]}}, "id": "enemies_in_presence_are_blinded"}, {"ref": "Enemies in your Presence are Blinded", "better": 1, "matchers": [{"string": "ศัตรูในระยะปรากฏกายของคุณ ติดสถานะ ตาบอด"}], "trade": {"ids": {"explicit": ["explicit.stat_2080373320"]}}, "id": "enemies_in_presence_are_blinded_by_the_wendigo"}]}
 +{"ref": "Grants Skill: Shrapnel Trap", "better": 0, "matchers": [{"string": "ให้สกิล: กับดักสะเก็ดระเบิด"}, {"string": "ให้สกิล: <size:37>{กับดักสะเก็ดระเบิด}"}], "trade": {"ids": null}}
+diff --git a/renderer/specs/Parser/advanced-mod-desc.test.ts b/renderer/specs/Parser/advanced-mod-desc.test.ts
+index b0b5cca..11be902 100644
+--- a/renderer/specs/Parser/advanced-mod-desc.test.ts
++++ b/renderer/specs/Parser/advanced-mod-desc.test.ts
+@@ -71,3 +71,83 @@ describe("parseModInfoLine", () => {
+     expect(modInfo.tier).toBe(mod.tier);
+   });
+ });
++
++describe("Thai advanced modifier headers", () => {
++  beforeEach(async () => {
++    setupTests();
++    await init("th");
++  });
++
++  it.each([
++    ["สามานย์ ม็อดพรีฟิกซ์", "prefix", ModifierType.Desecrated],
++    ["ม็อดพรีฟิกซ์", "prefix", ModifierType.Explicit],
++    ["แตกร้าว ม็อดซัฟฟิกซ์", "suffix", ModifierType.Fractured],
++    ["ที่ถูกคราฟท์ ม็อดซัฟฟิกซ์", "suffix", ModifierType.Crafted],
++  ] as const)(
++    "reads qualifiers before the name in %s",
++    (heading, generation, type) => {
++      expect(
++        parseModInfoLine(
++          `{ ${heading} "Example — Name" (อันดับ : 3) — โจมตี }`,
++          ModifierType.Explicit,
++        ),
++      ).toMatchObject({
++        generation,
++        name: "Example — Name",
++        tier: 3,
++        type,
++        tags: ["โจมตี"],
++      });
++    },
++  );
++
++  it.each([
++    ["สามานย์", ModifierType.Desecrated],
++    ["แตกร้าว", ModifierType.Fractured],
++    ["ที่ถูกคราฟท์", ModifierType.Crafted],
++    ["สามานย์ แตกร้าว", ModifierType.Fractured],
++  ] as const)("reads qualifiers after the name in %s", (qualifier, type) => {
++    expect(
++      parseModInfoLine(
++        `{ ม็อดซัฟฟิกซ์ "Example" ${qualifier} (อันดับ: 2) }`,
++        ModifierType.Explicit,
++      ),
++    ).toMatchObject({
++      generation: "suffix",
++      name: "Example",
++      tier: 2,
++      type,
++    });
++  });
++
++  it("keeps tier and rank on unnamed mods", () => {
++    expect(
++      parseModInfoLine("{ ม็อดแฝง (อันดับ: 2) (ระดับ: 4) }", ModifierType.Explicit),
++    ).toMatchObject({
++      type: ModifierType.Implicit,
++      tier: 2,
++      rank: 4,
++    });
++  });
++
++  it("keeps valid roll scaling and rejects unexpected scaling syntax", () => {
++    expect(
++      parseModInfoLine(
++        '{ ม็อดซัฟฟิกซ์ "Example" — โจมตี — เพิ่มขึ้น 20% }',
++        ModifierType.Explicit,
++      ).rollIncr,
++    ).toBe(20);
++    expect(
++      parseModInfoLine(
++        '{ ม็อดซัฟฟิกซ์ "Example" — โจมตี — การขยายใหม่ }',
++        ModifierType.Explicit,
++      ).unrecognized,
++    ).toBe(true);
++    expect(
++      parseModInfoLine(
++        '{ ม็อดซัฟฟิกซ์ "Example" — เพิ่มขึ้น ไม่ทราบ% }',
++        ModifierType.Explicit,
++      ).unrecognized,
++    ).toBe(true);
++  });
++});
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
 index 0000000..7de2adc
@@ -139,10 +227,10 @@ index 0000000..7de2adc
 +});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..242a188
+index 0000000..e31c4eb
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,581 @@
+@@ -0,0 +1,622 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -724,11 +812,151 @@ index 0000000..242a188
 +    ),
 +  ).toBe(true);
 +});
++
++it("preserves Thai item properties and neighboring mods when one header is unfamiliar", async () => {
++  setupTests();
++  await init("th");
++  const item = parseClipboard(`ชนิดไอเทม: กับดัก
++ความหายาก: แรร์
++Rapture Gear
++Clockwork Trap
++--------
++ความเสียหายกายภาพ: 31-58
++--------
++ต้องการ: ข้อความเงื่อนไขรูปแบบใหม่
++--------
++เลเวลไอเทม: 63
++--------
++ให้สกิล: กับดักสะเก็ดระเบิด
++{ ม็อดแฝง }
++สกิลที่โยนกับดัก เก็บการใช้งานได้ +1 ครั้ง
++--------
++{ ม็อดซัฟฟิกซ์ "Unknown" คุณสมบัติใหม่ (อันดับ: 1) }
++Strength +80
++{ ม็อดซัฟฟิกซ์ "Good" (อันดับ: 2) }
++เลเวลของ สกิลกับดัก ทุกสกิล +2
++`)._unsafeUnwrap();
++  expect(item.itemLevel).toBe(63);
++  expect(item.unknownModifiers.map((mod) => mod.text)).toEqual([
++    "Strength +80",
++  ]);
++  expect(item.statsByType.map(({ stat }) => stat.ref)).toEqual(
++    expect.arrayContaining([
++      "Skills which Throw Traps have +# Cooldown Use",
++      "# to Level of all Trap Skills",
++    ]),
++  );
++  const { presets } = createPresets(item, createTestCreateOptions());
++  expect(
++    presets[0].stats.some((stat) =>
++      stat.tradeId.includes("implicit.stat_4001105802"),
++    ),
++  ).toBe(true);
++});
 diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
-index ffb56ee..a313bf1 100644
+index ffb56ee..1cc3751 100644
 --- a/renderer/src/parser/Parser.ts
 +++ b/renderer/src/parser/Parser.ts
-@@ -1876,7 +1876,8 @@ export function parseStatsFromMod(
+@@ -730,10 +730,7 @@ function parseRequirements(section: string[], item: ParsedItem) {
+   }
+ 
+   const match = section[0].match(_$.REQUIRES_LINE);
+-  // TODO: remove once validated in other langs
+-  if (!match) {
+-    throw new Error("Failed to parse requirements");
+-  }
++  if (!match?.groups) return "SECTION_PARSED";
+ 
+   item.requires = {
+     level: parseInt(match.groups!.level ?? "0"),
+@@ -1274,23 +1271,42 @@ function parseModifiers(section: string[], item: ParsedItem) {
+     return "PARSER_SKIPPED";
+   }
+ 
+-  const recognizedLine = section.find(
+-    (line) =>
+-      line.endsWith(ENCHANT_LINE) ||
+-      line.endsWith(AUGMENT_LINE) ||
+-      line.startsWith(_$.GRANTS_SKILL) ||
+-      isModInfoLine(line),
+-  );
++  const headingIndex = section.findIndex(isModInfoLine);
++  const recognizedLine =
++    headingIndex >= 0
++      ? section[headingIndex]
++      : section.find(
++          (line) =>
++            line.endsWith(ENCHANT_LINE) ||
++            line.endsWith(AUGMENT_LINE) ||
++            line.startsWith(_$.GRANTS_SKILL) ||
++            parseModType([line]).modType !== ModifierType.Explicit,
++        );
+ 
+   if (!recognizedLine) {
+     return "SECTION_SKIPPED";
+   }
+ 
+   if (isModInfoLine(recognizedLine)) {
+-    for (const { modLine, statLines } of groupLinesByMod(section)) {
++    for (const line of section.slice(0, headingIndex)) {
++      const { modType, lines } = parseModType([line]);
++      const type = line.startsWith(_$.GRANTS_SKILL)
++        ? ModifierType.Skill
++        : modType;
++      parseStatsFromMod(lines, item, { info: { type, tags: [] }, stats: [] });
++    }
++    for (const { modLine, statLines } of groupLinesByMod(
++      section.slice(headingIndex),
++    )) {
+       const { modType, lines } = parseModType(statLines);
+ 
+       const modInfo = parseModInfoLine(modLine, modType);
++      if (modInfo.unrecognized) {
++        for (const line of lines.length ? lines : [modLine]) {
++          item.unknownModifiers.push({ text: line, type: modInfo.type });
++        }
++        continue;
++      }
+       if (
+         item.category === ItemCategory.Relic &&
+         modInfo.type === ModifierType.Explicit
+@@ -1304,16 +1320,25 @@ function parseModifiers(section: string[], item: ParsedItem) {
+       }
+     }
+   } else {
+-    const { lines } = parseModType(section);
+-    const modInfo: ModifierInfo = {
+-      type: recognizedLine.endsWith(ENCHANT_LINE)
+-        ? ModifierType.Enchant
+-        : recognizedLine.startsWith(_$.GRANTS_SKILL)
+-          ? ModifierType.Skill
+-          : ModifierType.Augment,
+-      tags: [],
+-    };
+-    parseStatsFromMod(lines, item, { info: modInfo, stats: [] });
++    if (
++      recognizedLine.startsWith(_$.GRANTS_SKILL) ||
++      recognizedLine.endsWith(ENCHANT_LINE) ||
++      recognizedLine.endsWith(AUGMENT_LINE)
++    ) {
++      const { modType, lines } = parseModType(section);
++      const type = recognizedLine.startsWith(_$.GRANTS_SKILL)
++        ? ModifierType.Skill
++        : modType;
++      parseStatsFromMod(lines, item, { info: { type, tags: [] }, stats: [] });
++    } else {
++      for (const line of section) {
++        const { modType, lines } = parseModType([line]);
++        parseStatsFromMod(lines, item, {
++          info: { type: modType, tags: [] },
++          stats: [],
++        });
++      }
++    }
+   }
+ 
+   return "SECTION_PARSED";
+@@ -1876,7 +1901,8 @@ export function parseStatsFromMod(
      if (
        parsedStat?.stat.ref === "Grants Skill: Parry" ||
        parsedStat?.stat.ref === "Grants Skill: Raise Shield" ||
@@ -738,6 +966,132 @@ index ffb56ee..a313bf1 100644
      ) {
        stat = statIterator.next(true);
        continue;
+diff --git a/renderer/src/parser/advanced-mod-desc.ts b/renderer/src/parser/advanced-mod-desc.ts
+index a174e4f..94e686c 100644
+--- a/renderer/src/parser/advanced-mod-desc.ts
++++ b/renderer/src/parser/advanced-mod-desc.ts
+@@ -26,6 +26,7 @@ export interface ModifierInfo {
+   tags: string[];
+   rollIncr?: number;
+   addedIncr?: boolean;
++  unrecognized?: true;
+   hybridWithRef?: Set<string>;
+ }
+ 
+@@ -35,7 +36,7 @@ export function parseModInfoLine(
+ ): ModifierInfo {
+   const [modText, xText2, xText3] = line
+     .slice(1, -1)
+-    .split("\u2014")
++    .split(/—(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+     .map((_) => _.trim());
+ 
+   let generation: ModifierInfo["generation"];
+@@ -69,53 +70,27 @@ export function parseModInfoLine(
+     }
+   } else {
+     const match = modText.match(_$.MODIFIER_LINE);
+-    if (!match) {
+-      throw new Error("Invalid regex for mod info line");
++    if (!match?.groups) {
++      return { type, tags: [], unrecognized: true };
+     }
+-    if (match.groups!.type.startsWith(_$.FRACTURED_MODIFIER)) {
+-      match.groups!.type = match
+-        .groups!.type.slice(_$.FRACTURED_MODIFIER.length)
+-        .trim();
+-      type = ModifierType.Fractured;
+-    }
+-    // mostly for spanish
+-    else if (match.groups!.type2?.startsWith(_$.FRACTURED_MODIFIER)) {
+-      match.groups!.type2 = match
+-        .groups!.type2.slice(_$.FRACTURED_MODIFIER.length)
+-        .trim();
+-      type = ModifierType.Fractured;
+-    }
+-
+-    if (match.groups!.type.startsWith(_$.DESECRATED_MODIFIER)) {
+-      match.groups!.type = match
+-        .groups!.type.slice(_$.DESECRATED_MODIFIER.length)
+-        .trim();
+-      if (type !== ModifierType.Fractured) {
+-        type = ModifierType.Desecrated;
+-      }
+-    } else if (match.groups!.type.startsWith(_$.CRAFTED_MODIFIER)) {
+-      match.groups!.type = match
+-        .groups!.type.slice(_$.CRAFTED_MODIFIER.length)
+-        .trim();
+-      if (type !== ModifierType.Fractured) {
+-        type = ModifierType.Crafted;
+-      }
+-    }
+-    // mostly for spanish
+-    else if (match.groups!.type2?.startsWith(_$.DESECRATED_MODIFIER)) {
+-      match.groups!.type2 = match
+-        .groups!.type2.slice(_$.DESECRATED_MODIFIER.length)
+-        .trim();
+-      if (type !== ModifierType.Fractured) {
+-        type = ModifierType.Desecrated;
+-      }
+-    } else if (match.groups!.type2?.startsWith(_$.CRAFTED_MODIFIER)) {
+-      match.groups!.type2 = match
+-        .groups!.type2.slice(_$.CRAFTED_MODIFIER.length)
+-        .trim();
+-      if (type !== ModifierType.Fractured) {
+-        type = ModifierType.Crafted;
++    const qualifiers: Array<[string, ModifierType]> = [
++      [_$.FRACTURED_MODIFIER, ModifierType.Fractured],
++      [_$.DESECRATED_MODIFIER, ModifierType.Desecrated],
++      [_$.CRAFTED_MODIFIER, ModifierType.Crafted],
++    ];
++    for (const group of ["type", "type2"] as const) {
++      let value = match.groups[group]?.trim() ?? "";
++      while (value) {
++        const qualifier = qualifiers.find(
++          ([label]) =>
++            label && (value === label || value.startsWith(label + " ")),
++        );
++        if (!qualifier) break;
++        const [label, qualifiedType] = qualifier;
++        if (type !== ModifierType.Fractured) type = qualifiedType;
++        value = value.slice(label.length).trimStart();
+       }
++      match.groups[group] = value;
+     }
+ 
+     switch (match.groups!.type) {
+@@ -159,9 +134,13 @@ export function parseModInfoLine(
+       xText2 !== undefined && incrText !== xText2 ? xText2 : undefined;
+ 
+     tags = tagsText ? tagsText.split(", ") : [];
+-    rollIncr = incrText
+-      ? Number(_$.MODIFIER_INCREASED.exec(incrText)![1])
+-      : undefined;
++    if (incrText) {
++      const amount = _$.MODIFIER_INCREASED.exec(incrText)?.[1];
++      rollIncr = amount?.trim() ? Number(amount) : undefined;
++      if (rollIncr === undefined || !Number.isFinite(rollIncr)) {
++        return { type, generation, name, tier, rank, tags, unrecognized: true };
++      }
++    }
+   }
+ 
+   return { type, generation, name, tier, rank, tags, rollIncr };
+diff --git a/renderer/src/parser/stat-translations.ts b/renderer/src/parser/stat-translations.ts
+index 809d8c2..537b0f3 100644
+--- a/renderer/src/parser/stat-translations.ts
++++ b/renderer/src/parser/stat-translations.ts
+@@ -405,7 +405,9 @@ export function _resolveTranslation(
+   const { matchStr, modType, itemCategory, itemRarity, refName } = params;
+ 
+   // see if some exist
+-  const mapping = stats.map((stat) => modType in stat.trade.ids);
++  const mapping = stats.map((stat) =>
++    Boolean(stat.trade.ids?.[modType]?.length),
++  );
+   const onTradeStats = stats.filter((_, index) => mapping[index]);
+   if (onTradeStats.length === 1) {
+     return onTradeStats[0];
 diff --git a/renderer/src/web/overlay/widgets.ts b/renderer/src/web/overlay/widgets.ts
 index c62fc5e..39ed2ab 100644
 --- a/renderer/src/web/overlay/widgets.ts

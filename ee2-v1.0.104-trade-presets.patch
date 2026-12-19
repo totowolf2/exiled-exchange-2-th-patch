@@ -18,10 +18,10 @@ index 157d8de..d0ce4f2 100644
 +{"ref": "Grants Skill: Shrapnel Trap", "better": 0, "matchers": [{"string": "ให้สกิล: กับดักสะเก็ดระเบิด"}, {"string": "ให้สกิล: <size:37>{กับดักสะเก็ดระเบิด}"}], "trade": {"ids": null}}
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
-index 0000000..85cdc03
+index 0000000..f5ecc3a
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/market-sample.test.ts
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,92 @@
 +import { ItemCategory } from "@/parser/meta";
 +import { describe, expect, it } from "vitest";
 +import {
@@ -91,12 +91,35 @@ index 0000000..85cdc03
 +    broadeningCandidate([cooldown, levels], ItemCategory.Trap),
 +  ).toBeUndefined();
 +});
++
++it("drops a chest's Deflection before life or resists regardless of row order", () => {
++  const deflection = {
++    disabled: false,
++    statRef: "Gain Deflection Rating equal to #% of Evasion Rating",
++  };
++  const life = { disabled: false, statRef: "+# total maximum Life" };
++  const resists = { disabled: false, statRef: "#% total Elemental Resistance" };
++  const evasion = {
++    disabled: false,
++    statRef: "Evasion Rating: #",
++    tradeId: ["item.evasion_rating"],
++  };
++  expect(
++    broadeningCandidate(
++      [deflection, life, resists, evasion],
++      ItemCategory.BodyArmour,
++    ),
++  ).toBe(deflection);
++  expect(
++    broadeningCandidate([resists, life, evasion], ItemCategory.BodyArmour),
++  ).toBe(resists);
++});
 diff --git a/renderer/specs/web/price-check/trade/trade-recommendations.test.ts b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
 new file mode 100644
-index 0000000..c75cec5
+index 0000000..71cca35
 --- /dev/null
 +++ b/renderer/specs/web/price-check/trade/trade-recommendations.test.ts
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,381 @@
 +import { init } from "@/assets/data";
 +import { parseClipboard } from "@/parser";
 +import { createPresets } from "@/web/price-check/filters/create-presets";
@@ -441,6 +464,43 @@ index 0000000..c75cec5
 +    );
 +  },
 +);
++
++it("compares armour/evasion chests with life, total resists and matching Deflection", () => {
++  const affix = (id: string, statRef: string, value: number) => ({
++    ...candidate(id, value),
++    statRef,
++  });
++  const stats = [
++    candidate("item.armour", 660),
++    candidate("item.evasion_rating", 616),
++    affix("pseudo.resist", "#% total Elemental Resistance", 39),
++    affix("explicit.strength", "# to Strength", 25),
++    affix("pseudo.life", "+# total maximum Life", 57),
++    affix("rune.mana", "#% increased Mana Regeneration Rate", 36),
++    affix(
++      "explicit.deflection",
++      "Gain Deflection Rating equal to #% of Evasion Rating",
++      22,
++    ),
++  ];
++  expect(
++    recommendTradeFilters(
++      ItemCategory.BodyArmour,
++      ItemRarity.Rare,
++      false,
++      stats,
++    ),
++  ).toEqual([true, true, true, false, true, false, true]);
++  const esOnly = [candidate("item.energy_shield", 500), ...stats.slice(2)];
++  expect(
++    recommendTradeFilters(
++      ItemCategory.BodyArmour,
++      ItemRarity.Rare,
++      false,
++      esOnly,
++    ),
++  ).toEqual([true, true, false, false, false, false]);
++});
 diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
 index ffb56ee..a313bf1 100644
 --- a/renderer/src/parser/Parser.ts
@@ -730,10 +790,10 @@ index 0a5e9e0..6679346 100644
        const filteredSources = mod.sources.filter((source) => {
 diff --git a/renderer/src/web/price-check/filters/recommend-trade-filters.ts b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
 new file mode 100644
-index 0000000..622d42d
+index 0000000..225a5f1
 --- /dev/null
 +++ b/renderer/src/web/price-check/filters/recommend-trade-filters.ts
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,249 @@
 +import { ItemCategory, MARTIAL_WEAPON } from "@/parser/meta";
 +import { ItemRarity } from "@/parser/ParsedItem";
 +import type { StatFilter } from "./interfaces";
@@ -779,9 +839,19 @@ index 0000000..622d42d
 +  "#% increased Critical Damage Bonus",
 +  "#% increased Critical Damage Bonus for Attack Damage",
 +];
++const BODY_DEFENCES = [
++  "item.armour",
++  "item.evasion_rating",
++  "item.energy_shield",
++  "item.runic_ward",
++];
++const MAX_LIFE = ["+# total maximum Life", "# to maximum Life"];
++const EVASION_DEFLECTION = [
++  "Gain Deflection Rating equal to #% of Evasion Rating",
++];
++const ARMOUR_DEFLECTION = ["Gain Deflection Rating equal to #% of Armour"];
 +const BOOT_DEFENCE = [
-+  "+# total maximum Life",
-+  "# to maximum Life",
++  ...MAX_LIFE,
 +  "+# total maximum Energy Shield",
 +  "item.energy_shield",
 +];
@@ -821,6 +891,11 @@ index 0000000..622d42d
 +    case ItemCategory.CrestShield:
 +    case ItemCategory.Targe:
 +      return { core: SHIELD_IDS, support: [RESISTANCE] };
++    case ItemCategory.BodyArmour:
++      return {
++        core: BODY_DEFENCES,
++        support: [MAX_LIFE, RESISTANCE, EVASION_DEFLECTION, ARMOUR_DEFLECTION],
++      };
 +    case ItemCategory.Boots:
 +      return {
 +        core: ["#% increased Movement Speed"],
@@ -855,6 +930,15 @@ index 0000000..622d42d
 +): boolean {
 +  const rules = profile(category);
 +  return rules !== undefined && matches(stat, rules.core);
++}
++
++export function tradeSupportPriority(
++  category: ItemCategory | undefined,
++  stat: Matchable,
++): number {
++  const index =
++    profile(category)?.support.findIndex((group) => matches(stat, group)) ?? -1;
++  return index < 0 ? Infinity : index;
 +}
 +
 +export function recommendTradeFilters(
@@ -919,7 +1003,21 @@ index 0000000..622d42d
 +  const chosen = core.length ? [...core] : ranked.slice(0, 2);
 +  if (core.length && rules) {
 +    for (const alternatives of rules.support) {
-+      const candidate = ranked.find(({ stat }) => matches(stat, alternatives));
++      if (
++        (alternatives === EVASION_DEFLECTION &&
++          !core.some(({ stat }) => matches(stat, ["item.evasion_rating"]))) ||
++        (alternatives === ARMOUR_DEFLECTION &&
++          !core.some(({ stat }) => matches(stat, ["item.armour"]))) ||
++        (category === ItemCategory.BodyArmour &&
++          alternatives === MAX_LIFE &&
++          core.every(({ stat }) => matches(stat, ["item.energy_shield"])))
++      )
++        continue;
++      let candidate;
++      for (const rule of alternatives) {
++        candidate = ranked.find(({ stat }) => matches(stat, [rule]));
++        if (candidate) break;
++      }
 +      if (!candidate || chosen.includes(candidate)) continue;
 +      if (
 +        (alternatives === ATTACK_CRIT_DAMAGE &&
@@ -1056,13 +1154,16 @@ index 13ed91b..af8a924 100644
            return Array<undefined>(SHOW_RESULTS);
 diff --git a/renderer/src/web/price-check/trade/market-sample.ts b/renderer/src/web/price-check/trade/market-sample.ts
 new file mode 100644
-index 0000000..f0dd5da
+index 0000000..080a619
 --- /dev/null
 +++ b/renderer/src/web/price-check/trade/market-sample.ts
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,53 @@
 +import type { PricingResult } from "./pathofexile-trade";
 +import type { ItemCategory } from "@/parser/meta";
-+import { isCoreTradeFilter } from "../filters/recommend-trade-filters";
++import {
++  isCoreTradeFilter,
++  tradeSupportPriority,
++} from "../filters/recommend-trade-filters";
 +import type { StatFilter } from "../filters/interfaces";
 +
 +type Listing = Pick<
@@ -1097,13 +1198,18 @@ index 0000000..f0dd5da
 +>(stats: readonly T[], category?: ItemCategory): T | undefined {
 +  const enabled = stats.filter((stat) => !stat.disabled && !stat.not);
 +  if (enabled.length < 2) return undefined;
-+  return enabled.findLast(
-+    (stat) =>
-+      !isCoreTradeFilter(category, {
-+        tradeId: stat.tradeId ?? [],
-+        statRef: stat.statRef,
-+      }),
-+  );
++  let candidate: T | undefined;
++  let priority = -1;
++  for (const stat of enabled) {
++    const match = { tradeId: stat.tradeId ?? [], statRef: stat.statRef };
++    if (isCoreTradeFilter(category, match)) continue;
++    const rank = tradeSupportPriority(category, match);
++    if (rank >= priority) {
++      candidate = stat;
++      priority = rank;
++    }
++  }
++  return candidate;
 +}
 diff --git a/renderer/src/web/price-check/trade/trade-api.ts b/renderer/src/web/price-check/trade/trade-api.ts
 index fb2fbf1..d407256 100644

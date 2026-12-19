@@ -241,6 +241,117 @@ index 0000000..feb0b0f
 +    expect(getCraftMargin(4, 7, -1)).toBeUndefined();
 +  });
 +});
+diff --git a/renderer/specs/web/price-check/craft-value.test.ts b/renderer/specs/web/price-check/craft-value.test.ts
+new file mode 100644
+index 0000000..caee87a
+--- /dev/null
++++ b/renderer/specs/web/price-check/craft-value.test.ts
+@@ -0,0 +1,105 @@
++import { describe, expect, it } from "vitest";
++import { ItemCategory, ItemRarity } from "@/parser";
++import { createTestItem } from "@specs/helper";
++import { getCraftAdvice } from "@/web/price-check/craft/craft-advice";
++import { estimateCraftValue } from "@/web/price-check/craft/craft-value";
++
++const fixture = createTestItem();
++const item = {
++  ...fixture,
++  info: { ...fixture.info, name: "Gold Ring", refName: "Gold Ring" },
++  itemLevel: 81,
++  category: ItemCategory.Ring,
++  rarity: ItemRarity.Rare,
++};
++const advice = getCraftAdvice(item, []);
++
++function listing(
++  accountName: string,
++  priceAmount: number,
++  life?: number,
++  priceCurrency = "exalted",
++) {
++  return {
++    accountName,
++    priceAmount,
++    priceCurrency,
++    isMine: false,
++    gone: false,
++    craftComparable: {
++      base: "Gold Ring",
++      level: 81,
++      quality: 0,
++      sockets: 0,
++      mods:
++        life === undefined
++          ? []
++          : [
++              {
++                group: "explicit",
++                hash: "explicit.stat_3299347043",
++                text: `พลังชีวิตสูงสุด +${life}`,
++              },
++            ],
++    },
++  };
++}
++
++describe("automatic craft value", () => {
++  it("compares same-currency medians of independent matching sellers", () => {
++    const matching = [
++      listing("a", 8),
++      listing("b", 10),
++      listing("c", 90),
++      listing("d", 12, 60),
++      listing("e", 15, 65),
++      listing("f", 60, 70),
++      listing("e", 99, 65),
++      listing("low", 100, 30),
++      listing("other", 1, 70, "divine"),
++    ];
++    expect(estimateCraftValue(item, advice, matching)?.market).toEqual({
++      percent: 50,
++      before: 10,
++      after: 15,
++      currency: "exalted",
++      beforeCount: 3,
++      afterCount: 3,
++    });
++  });
++
++  it("rejects wrong bases, unsupported item states and insufficient samples", () => {
++    const wrongBase = listing("c", 10);
++    wrongBase.craftComparable.base = "Iron Ring";
++    const matching = [
++      listing("a", 8),
++      listing("b", 10),
++      wrongBase,
++      listing("d", 12, 60),
++      listing("e", 15, 65),
++      listing("f", 60, 70),
++    ];
++    expect(estimateCraftValue(item, advice, matching)?.market).toBeUndefined();
++    expect(
++      estimateCraftValue({ ...item, isFractured: true }, advice, matching),
++    ).toBeUndefined();
++    expect(
++      estimateCraftValue(item, { kind: "restricted" }, matching),
++    ).toBeUndefined();
++  });
++
++  it("does not count a seller in both groups or use non-affix life rolls", () => {
++    const rune = listing("g", 25, 70);
++    rune.craftComparable.mods[0].group = "rune";
++    const matching = [
++      listing("a", 8),
++      listing("b", 10),
++      listing("c", 12),
++      listing("a", 16, 60),
++      listing("e", 15, 65),
++      listing("f", 60, 70),
++      rune,
++    ];
++    expect(estimateCraftValue(item, advice, matching)?.market).toBeUndefined();
++  });
++});
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
 new file mode 100644
 index 0000000..7de2adc
@@ -1229,10 +1340,10 @@ index c62fc5e..39ed2ab 100644
    alwaysShowTier: boolean;
    coreCurrency: "exalted" | "chaos";
 diff --git a/renderer/src/web/price-check/CheckedItem.vue b/renderer/src/web/price-check/CheckedItem.vue
-index b8d51ae..34949dc 100644
+index b8d51ae..a39c129 100644
 --- a/renderer/src/web/price-check/CheckedItem.vue
 +++ b/renderer/src/web/price-check/CheckedItem.vue
-@@ -13,9 +13,25 @@
+@@ -13,9 +13,31 @@
        @preset="selectPreset"
        @submit="doSearch = true"
      />
@@ -1250,18 +1361,25 @@ index b8d51ae..34949dc 100644
 +        ({{ item.unknownModifiers.length }})
 +      </span>
 +    </div>
-+    <craft-advice :item="item" :stats="itemStats" :thai="isThai" />
++    <craft-advice
++      :item="item"
++      :stats="itemStats"
++      :thai="isThai"
++      :listings="doSearch ? craftListings : []"
++    />
      <trade-listing
        v-if="tradeAPI === 'trade' && doSearch"
        ref="tradeService"
 +      @broaden="broadenTradeSearch"
++      @craft-sample="craftListings = $event"
        :filters="itemFilters"
        :stats="itemStats"
        :item="item"
-@@ -79,10 +95,17 @@ import {
+@@ -79,10 +101,18 @@ import {
  } from "vue";
  import { useI18n } from "vue-i18n";
  import { ItemRarity, ItemCategory, ParsedItem } from "@/parser";
++import type { PricingResult } from "./trade/pathofexile-trade";
 +import CraftAdvice from "./craft/CraftAdvice.vue";
  import TradeListing from "./trade/TradeListing.vue";
  import TradeBulk from "./trade/TradeBulk.vue";
@@ -1276,7 +1394,7 @@ index b8d51ae..34949dc 100644
  import PriceTrend from "./trends/PriceTrend.vue";
  import FiltersBlock from "./filters/FiltersBlock.vue";
  import { createPresets } from "./filters/create-presets";
-@@ -94,9 +117,10 @@ import {
+@@ -94,9 +124,10 @@ import {
    CATEGORY_TO_TRADE_ID,
    createTradeRequest,
  } from "./trade/pathofexile-trade";
@@ -1288,7 +1406,7 @@ index b8d51ae..34949dc 100644
  import { useLeagues } from "@/web/background/Leagues";
  import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
  import ItemCheckLinks from "../item-check/ItemCheckLinks.vue";
-@@ -110,6 +134,7 @@ export default defineComponent({
+@@ -110,6 +141,7 @@ export default defineComponent({
    components: {
      PricePrediction,
      TradeListing,
@@ -1296,7 +1414,7 @@ index b8d51ae..34949dc 100644
      TradeBulk,
      TradeLinks,
      PriceTrend,
-@@ -132,6 +157,7 @@ export default defineComponent({
+@@ -132,6 +164,7 @@ export default defineComponent({
    setup(props, ctx) {
      const widget = computed(() => AppConfig<PriceCheckWidget>("price-check")!);
      const leagues = useLeagues();
@@ -1304,10 +1422,11 @@ index b8d51ae..34949dc 100644
  
      const presets = ref<{ active: string; presets: FilterPreset[] }>(null!);
      const itemFilters = computed(
-@@ -147,6 +173,67 @@ export default defineComponent({
+@@ -147,6 +180,68 @@ export default defineComponent({
          )!.stats,
      );
      const doSearch = ref(false);
++    const craftListings = ref<PricingResult[]>([]);
 +    const manualFilterSearch = ref(false);
 +    const isThai = computed(() => AppConfig().language === "th");
 +    const recommendationsEnabled = computed(
@@ -1372,16 +1491,17 @@ index b8d51ae..34949dc 100644
      const tradeAPI = ref<"trade" | "bulk">("bulk");
  
      // TradeListing.vue OR TradeBulk.vue
-@@ -157,6 +244,8 @@ export default defineComponent({
+@@ -157,6 +252,9 @@ export default defineComponent({
      watch(
        () => props.item,
        (item, prevItem) => {
 +        manualFilterSearch.value = false;
++        craftListings.value = [];
 +        originalSelections.clear();
          performance.mark("checked-item-item-changed");
          const prevCurrency =
            presets.value != null ? itemFilters.value.trade.currency : null;
-@@ -206,6 +295,16 @@ export default defineComponent({
+@@ -206,6 +304,16 @@ export default defineComponent({
          if (tradeAPI.value === "bulk") {
            itemFilters.value.trade.listingType = "online";
          }
@@ -1398,7 +1518,7 @@ index b8d51ae..34949dc 100644
          performance.mark("checked-item-switch-item-end");
        },
        { immediate: true, deep: true },
-@@ -224,7 +323,7 @@ export default defineComponent({
+@@ -224,7 +332,7 @@ export default defineComponent({
  
          // NOTE: child `trade-xxx` component renders/receives props on nextTick
          nextTick(() => {
@@ -1407,7 +1527,7 @@ index b8d51ae..34949dc 100644
              tradeService.value.execSearch();
            }
          });
-@@ -256,7 +355,7 @@ export default defineComponent({
+@@ -256,7 +364,7 @@ export default defineComponent({
          const cTrade = curr[1];
          const pTrade = prev[1];
  
@@ -1416,7 +1536,7 @@ index b8d51ae..34949dc 100644
            nextTick(() => {
              doSearch.value = true;
            });
-@@ -274,6 +373,7 @@ export default defineComponent({
+@@ -274,6 +382,7 @@ export default defineComponent({
      });
  
      function handleSearchMouseenter(e: MouseEvent) {
@@ -1424,7 +1544,15 @@ index b8d51ae..34949dc 100644
        if (
          (filtersComponent.value.$el as HTMLElement).contains(
            e.relatedTarget as HTMLElement,
-@@ -353,10 +453,13 @@ export default defineComponent({
+@@ -338,6 +447,7 @@ export default defineComponent({
+       itemFilters,
+       itemStats,
+       doSearch,
++      craftListings,
+       tradeAPI,
+       tradeService,
+       filtersComponent,
+@@ -353,10 +463,13 @@ export default defineComponent({
        ),
        selectPreset(id: string) {
          presets.value.active = id;
@@ -1443,10 +1571,10 @@ index b8d51ae..34949dc 100644
    },
 diff --git a/renderer/src/web/price-check/craft/CraftAdvice.vue b/renderer/src/web/price-check/craft/CraftAdvice.vue
 new file mode 100644
-index 0000000..ff3418b
+index 0000000..15c79a3
 --- /dev/null
 +++ b/renderer/src/web/price-check/craft/CraftAdvice.vue
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,221 @@
 +<template>
 +  <details
 +    v-if="advice"
@@ -1455,7 +1583,46 @@ index 0000000..ff3418b
 +  >
 +    <summary class="cursor-pointer">
 +      {{ thai ? "แนวทางคราฟต์ก่อนขาย" : "Craft or sell" }}
++      <strong v-if="estimate?.market" class="ml-1">
++        {{ formatMargin(estimate.market.percent) }}% ·
++        {{ thai ? estimate.target.th : estimate.target.en }}
++      </strong>
 +    </summary>
++    <div v-if="estimate" class="mt-1">
++      <p>
++        {{ thai ? "ม็อดที่ควรลองเทียบ" : "Upgrade to compare" }} ·
++        {{ thai ? estimate.target.th : estimate.target.en }}
++      </p>
++      <template v-if="estimate.market">
++        <p class="font-semibold">
++          {{
++            thai
++              ? "ส่วนต่างราคาประกาศโดยประมาณ"
++              : "Estimated asking-price difference"
++          }}
++          {{ formatMargin(estimate.market.percent) }}%
++        </p>
++        <p class="text-gray-400">
++          {{ estimate.market.before }} → {{ estimate.market.after }}
++          {{ estimate.market.currency }} · {{ thai ? "ผู้ขาย" : "sellers" }}
++          {{ estimate.market.beforeCount }} / {{ estimate.market.afterCount }}
++        </p>
++        <p class="text-gray-400">
++          {{
++            thai
++              ? "เทียบจากประกาศเบสเดียวกัน ม็อดอื่นอาจต่างและตัวเลขยังไม่หักงบคราฟต์"
++              : "Same-base listings can differ in other mods. Crafting costs are excluded."
++          }}
++        </p>
++      </template>
++      <p v-else class="text-gray-400">
++        {{
++          thai
++            ? "ของเทียบก่อนและหลังเพิ่มม็อดไม่พอสำหรับคำนวณเปอร์เซ็นต์"
++            : "Too few comparable listings with and without the target to estimate a percentage."
++        }}
++      </p>
++    </div>
 +    <p class="mt-1">{{ message }}</p>
 +    <template v-if="advice.kind === 'gear' || advice.kind === 'base'">
 +      <p v-if="advice.kind === 'gear'" class="mt-1 text-gray-400">
@@ -1514,12 +1681,15 @@ index 0000000..ff3418b
 +import type { ParsedItem } from "@/parser";
 +import { openCoE } from "@/web/item-check/hotkeyable-actions";
 +import type { StatFilter } from "../filters/interfaces";
++import { estimateCraftValue } from "./craft-value";
++import type { PricingResult } from "../trade/pathofexile-trade";
 +import { getCraftAdvice, getCraftMargin } from "./craft-advice";
 +
 +const props = defineProps<{
 +  item: ParsedItem;
 +  stats: StatFilter[];
 +  thai: boolean;
++  listings?: PricingResult[];
 +}>();
 +const fields = [
 +  { id: "asIs", th: "ขายตอนนี้", en: "As is" },
@@ -1540,6 +1710,9 @@ index 0000000..ff3418b
 +  },
 +);
 +const advice = computed(() => getCraftAdvice(props.item, props.stats));
++const estimate = computed(() =>
++  estimateCraftValue(props.item, advice.value, props.listings ?? []),
++);
 +const margin = computed(() =>
 +  fields.some(({ id }) => prices[id] === "")
 +    ? undefined
@@ -1745,6 +1918,203 @@ index 0000000..82f3af5
 +    return undefined;
 +  const margin = finished - asIs - budget;
 +  return Number.isFinite(margin) ? margin : undefined;
++}
+diff --git a/renderer/src/web/price-check/craft/craft-value.ts b/renderer/src/web/price-check/craft/craft-value.ts
+new file mode 100644
+index 0000000..c95ae8e
+--- /dev/null
++++ b/renderer/src/web/price-check/craft/craft-value.ts
+@@ -0,0 +1,191 @@
++import { ItemCategory, ItemRarity } from "@/parser";
++import type { ParsedItem } from "@/parser";
++import { ARMOUR } from "@/parser/meta";
++import type { PricingResult } from "../trade/pathofexile-trade";
++import type { getCraftAdvice } from "./craft-advice";
++
++export interface CraftComparable {
++  base: string;
++  level: number;
++  quality: number;
++  sockets: number;
++  mods: Array<{ group: string; hash: string; text: string }>;
++}
++
++const targets = {
++  movement: {
++    ref: "#% increased Movement Speed",
++    hash: "stat_2250533757",
++    minimum: 25,
++    th: "ความเร็วเคลื่อนที่อย่างน้อย 25%",
++    en: "at least 25% movement speed",
++    value:
++      /^(?:(\d+)% increased Movement Speed|เพิ่มความเร็วในการเคลื่อนที่ (\d+)%)$/i,
++  },
++  life: {
++    ref: "# to maximum Life",
++    hash: "stat_3299347043",
++    minimum: 60,
++    th: "พลังชีวิตสูงสุดอย่างน้อย +60",
++    en: "at least +60 maximum life",
++    value: /^(?:\+?(\d+) to maximum Life|พลังชีวิตสูงสุด \+?(\d+))$/i,
++  },
++  casting: {
++    ref: "#% increased Cast Speed",
++    hash: "stat_2891184298",
++    minimum: 15,
++    th: "ความเร็วร่ายอย่างน้อย 15%",
++    en: "at least 15% cast speed",
++    value: /^(?:(\d+)% increased Cast Speed|เพิ่มความเร็วในการร่าย (\d+)%)$/i,
++  },
++};
++
++type Target = (typeof targets)[keyof typeof targets];
++type Listing = Pick<
++  PricingResult,
++  "accountName" | "priceAmount" | "priceCurrency" | "isMine" | "gone"
++> & {
++  craftComparable?: CraftComparable;
++};
++
++export function craftValueTargets(
++  item: ParsedItem,
++  advice: ReturnType<typeof getCraftAdvice>,
++) {
++  if (
++    advice?.kind !== "gear" ||
++    !advice.rare ||
++    item.isFractured ||
++    !item.category ||
++    item.itemLevel == null
++  )
++    return [];
++  const applicable: Target[] = [];
++  if (advice.openPrefixes > 0) {
++    if (item.category === ItemCategory.Boots) applicable.push(targets.movement);
++    const pureEnergyShield = Boolean(
++      item.armourES && !item.armourAR && !item.armourEV,
++    );
++    if (
++      !pureEnergyShield &&
++      (ARMOUR.has(item.category) ||
++        [ItemCategory.Ring, ItemCategory.Amulet, ItemCategory.Belt].includes(
++          item.category,
++        ))
++    ) {
++      applicable.push(targets.life);
++    }
++  }
++  if (
++    advice.openSuffixes > 0 &&
++    ([ItemCategory.Wand, ItemCategory.Staff, ItemCategory.Focus].includes(
++      item.category,
++    ) ||
++      (item.category === ItemCategory.Ring &&
++        item.statsByType.some(
++          ({ stat }) =>
++            stat.ref === "#% increased Spell Damage" ||
++            /^# to Level of all .*Spell Skills$/.test(stat.ref),
++        )))
++  )
++    applicable.push(targets.casting);
++  return applicable.filter(
++    (target) => !item.statsByType.some(({ stat }) => stat.ref === target.ref),
++  );
++}
++
++const MIN_SELLERS = 3;
++
++function median(values: Iterable<number>) {
++  const sorted = Array.from(values).sort((a, b) => a - b);
++  return (
++    (sorted[Math.floor((sorted.length - 1) / 2)] +
++      sorted[Math.floor(sorted.length / 2)]) /
++    2
++  );
++}
++
++export function estimateCraftValue(
++  item: ParsedItem,
++  advice: ReturnType<typeof getCraftAdvice>,
++  listings: readonly Listing[],
++) {
++  const choices = craftValueTargets(item, advice);
++  if (!choices.length) return undefined;
++  for (const target of choices) {
++    const byCurrency = new Map<
++      string,
++      { before: Map<string, number>; after: Map<string, number> }
++    >();
++    for (const listing of listings) {
++      const gear = listing.craftComparable;
++      if (
++        !gear ||
++        listing.isMine ||
++        listing.gone ||
++        !listing.accountName ||
++        !listing.priceCurrency ||
++        !Number.isFinite(listing.priceAmount) ||
++        listing.priceAmount <= 0 ||
++        (gear.base !== item.info.refName && gear.base !== item.info.name) ||
++        Math.abs(gear.level - item.itemLevel!) > 5 ||
++        gear.quality !== (item.quality ?? 0) ||
++        gear.sockets !== (item.augmentSockets?.current ?? 0)
++      )
++        continue;
++      const mod = gear.mods.find(
++        ({ hash }) => hash.split(".").at(-1) === target.hash,
++      );
++      if (mod) {
++        if (!["explicit", "crafted", "desecrated"].includes(mod.group))
++          continue;
++        const m = target.value.exec(mod.text.trim());
++        if (!m || Number(m[1] ?? m[2]) < target.minimum) continue;
++      }
++      const groups = byCurrency.get(listing.priceCurrency) ?? {
++        before: new Map<string, number>(),
++        after: new Map<string, number>(),
++      };
++      byCurrency.set(listing.priceCurrency, groups);
++      const sellers = mod ? groups.after : groups.before;
++      sellers.set(
++        listing.accountName,
++        Math.min(
++          listing.priceAmount,
++          sellers.get(listing.accountName) ?? Infinity,
++        ),
++      );
++    }
++    const samples = [...byCurrency.entries()]
++      .map(([currency, { before, after }]) => {
++        for (const seller of before.keys()) {
++          if (after.delete(seller)) before.delete(seller);
++        }
++        return { currency, before, after };
++      })
++      .filter(
++        ({ before, after }) => Math.min(before.size, after.size) >= MIN_SELLERS,
++      )
++      .sort(
++        (a, b) =>
++          Math.min(b.before.size, b.after.size) -
++          Math.min(a.before.size, a.after.size),
++      );
++    const sample = samples[0];
++    if (!sample) continue;
++    const before = median(sample.before.values());
++    const after = median(sample.after.values());
++    return {
++      target,
++      market: {
++        percent: ((after - before) / before) * 100,
++        before,
++        after,
++        currency: sample.currency,
++        beforeCount: sample.before.size,
++        afterCount: sample.after.size,
++      },
++    };
++  }
++  return { target: choices[0], market: undefined };
 +}
 diff --git a/renderer/src/web/price-check/filters/create-stat-filters.ts b/renderer/src/web/price-check/filters/create-stat-filters.ts
 index 0a5e9e0..89e71dd 100644
@@ -2231,7 +2601,7 @@ index 0000000..40ebc2a
 +  return itemChanged && initialSearchEnabled && !veiled;
 +}
 diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
-index 13ed91b..af8a924 100644
+index 13ed91b..22d2f52 100644
 --- a/renderer/src/web/price-check/trade/TradeListing.vue
 +++ b/renderer/src/web/price-check/trade/TradeListing.vue
 @@ -11,6 +11,28 @@
@@ -2276,17 +2646,31 @@ index 13ed91b..af8a924 100644
  const SHOW_RESULTS = 20;
  
  export default defineComponent({
-+  emits: ["broaden"],
++  emits: ["broaden", "craft-sample"],
    components: {
      ExtractionValue,
      ItemQuickPrice,
-@@ -190,7 +215,31 @@ export default defineComponent({
+@@ -180,7 +205,7 @@ export default defineComponent({
+       required: true,
+     },
+   },
+-  setup(props) {
++  setup(props, { emit }) {
+     const widget = computed(() => AppConfig<PriceCheckWidget>("price-check")!);
+     watch(
+       () => props.item,
+@@ -190,7 +215,36 @@ export default defineComponent({
        { immediate: true },
      );
  
 -    const { error, searchResult, groupedResults, search } = useTradeApi();
 +    const { error, searchResult, groupedResults, fetchResults, search } =
 +      useTradeApi();
++    watch(
++      () => (error.value ? [] : fetchResults.value.slice()),
++      (sample) => emit("craft-sample", sample),
++      { immediate: true },
++    );
 +    const isThai = computed(() => AppConfig().language === "th");
 +    const marketSample = computed(() =>
 +      searchResult.value
@@ -2313,7 +2697,7 @@ index 13ed91b..af8a924 100644
  
      const showBrowser = inject<(url: string) => void>("builtin-browser")!;
  
-@@ -199,7 +248,11 @@ export default defineComponent({
+@@ -199,7 +253,11 @@ export default defineComponent({
      function makeTradeLink() {
        return searchResult.value
          ? `https://${getTradeEndpoint()}/trade2/search/poe2/${props.filters.trade.league}/${searchResult.value.id}`
@@ -2326,7 +2710,7 @@ index 13ed91b..af8a924 100644
      }
  
      // Shift Key Detection
-@@ -230,6 +283,12 @@ export default defineComponent({
+@@ -230,6 +288,12 @@ export default defineComponent({
      return {
        t,
        list: searchResult,
@@ -2402,6 +2786,89 @@ index 0000000..96a3dc5
 +  }
 +  return candidate;
 +}
+diff --git a/renderer/src/web/price-check/trade/pathofexile-trade.ts b/renderer/src/web/price-check/trade/pathofexile-trade.ts
+index 0bcec46..4c82b03 100644
+--- a/renderer/src/web/price-check/trade/pathofexile-trade.ts
++++ b/renderer/src/web/price-check/trade/pathofexile-trade.ts
+@@ -1,3 +1,4 @@
++import type { CraftComparable } from "../craft/craft-value";
+ import { ItemCategory, ParsedItem, ItemRarity } from "@/parser";
+ import {
+   ItemFilters,
+@@ -485,6 +486,57 @@ interface FetchResult {
+   gone?: boolean;
+ }
+ 
++function craftComparable(
++  item: FetchResult["item"],
++): CraftComparable | undefined {
++  if (
++    item.rarity !== ItemRarity.Rare ||
++    !item.identified ||
++    item.corrupted ||
++    item.fractured ||
++    item.sanctified ||
++    item.duplicated ||
++    item.veiledMods?.length ||
++    !Number.isFinite(item.ilvl)
++  )
++    return undefined;
++  const mods: CraftComparable["mods"] = [];
++  for (const [group, lines] of [
++    ["implicit", item.implicitMods],
++    ["explicit", item.explicitMods],
++    ["crafted", item.craftedMods],
++    ["desecrated", item.desecratedMods],
++    ["rune", item.runeMods],
++    ["enchant", item.enchantMods],
++    ["mutated", item.mutatedMods],
++  ] as const) {
++    if (!lines?.length) continue;
++    for (const [index, line] of lines.entries()) {
++      const hash =
++        typeof line === "string"
++          ? item.extended?.hashes?.[group]?.[index]?.[0]
++          : line.hash;
++      if (!hash) return undefined;
++      mods.push({
++        group,
++        hash,
++        text: typeof line === "string" ? line : line.description,
++      });
++    }
++  }
++  const rawQuality = item.properties?.find((prop) => prop.type === 6)
++    ?.values[0]?.[0];
++  const quality = rawQuality ? Number(rawQuality.replace("%", "")) : 0;
++  if (!Number.isFinite(quality)) return undefined;
++  return {
++    base: item.baseType,
++    level: item.ilvl!,
++    quality,
++    sockets: item.sockets?.length ?? 0,
++    mods,
++  };
++}
++
+ export interface FetchResultExtended {
+   dps?: number;
+   pdps?: number;
+@@ -569,6 +621,7 @@ export interface PricingResult {
+   accountStatus: "offline" | "online" | "afk";
+   ign: string;
+   displayItem?: DisplayItem;
++  craftComparable?: CraftComparable;
+   inDemand?: boolean;
+   gone?: boolean;
+ }
+@@ -1447,6 +1500,7 @@ export async function requestResults(
+           : "online"
+         : "offline",
+       displayItem,
++      craftComparable: craftComparable(result.item),
+       inDemand: result.listing.in_demand,
+       gone: result.gone,
+     };
 diff --git a/renderer/src/web/price-check/trade/trade-api.ts b/renderer/src/web/price-check/trade/trade-api.ts
 index fb2fbf1..d407256 100644
 --- a/renderer/src/web/price-check/trade/trade-api.ts

@@ -119,24 +119,17 @@ index b0b5cca..11be902 100644
 +});
 diff --git a/renderer/specs/web/price-check/craft-advice.test.ts b/renderer/specs/web/price-check/craft-advice.test.ts
 new file mode 100644
-index 0000000..feb0b0f
+index 0000000..44da9a7
 --- /dev/null
 +++ b/renderer/specs/web/price-check/craft-advice.test.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,85 @@
 +import { beforeAll, describe, expect, it } from "vitest";
 +import { init } from "@/assets/data";
 +import { ItemCategory, ItemRarity } from "@/parser";
 +import { ModifierType } from "@/parser/modifiers";
-+import {
-+  createParsedStat,
-+  createTestItem,
-+  createTestStatFilter,
-+} from "@specs/helper";
++import { createParsedStat, createTestItem } from "@specs/helper";
 +import { setupTests } from "@specs/vitest.setup";
-+import {
-+  getCraftAdvice,
-+  getCraftMargin,
-+} from "@/web/price-check/craft/craft-advice";
++import { getOpenCraftSlots } from "@/web/price-check/craft/craft-advice";
 +
 +beforeAll(async () => {
 +  setupTests();
@@ -149,39 +142,41 @@ index 0000000..feb0b0f
 +  rarity: ItemRarity.Rare,
 +});
 +
-+function mod(generation: "prefix" | "suffix", type = ModifierType.Explicit) {
++function mod(generation: "prefix" | "suffix") {
 +  return {
-+    info: { type, generation, tier: 2, tags: [] },
++    info: { type: ModifierType.Explicit, generation, tier: 2, tags: [] },
 +    stats: [createParsedStat("# to maximum Life", 60)],
 +  };
 +}
 +
-+describe("craft or sell advice", () => {
-+  it("does not suggest standard crafting on restricted gear", () => {
++describe("verified open crafting slots", () => {
++  it("returns no slots for restricted or unsupported gear", () => {
 +    for (const state of [
 +      { isCorrupted: {} },
 +      { isMirrored: true },
 +      { isSanctified: true },
++      { isFractured: true },
++      { rarity: ItemRarity.Normal },
 +    ]) {
-+      expect(getCraftAdvice({ ...rareRing(), ...state }, [])?.kind).toBe(
-+        "restricted",
-+      );
++      expect(
++        getOpenCraftSlots({ ...rareRing(), ...state }, []),
++      ).toBeUndefined();
 +    }
 +  });
 +
 +  it("withholds slot totals when modifiers are incomplete", () => {
 +    const item = rareRing();
 +    expect(
-+      getCraftAdvice(
++      getOpenCraftSlots(
 +        {
 +          ...item,
 +          unknownModifiers: [{ type: ModifierType.Explicit, text: "unknown" }],
 +        },
 +        [],
-+      )?.kind,
-+    ).toBe("incomplete");
++      ),
++    ).toBeUndefined();
 +    expect(
-+      getCraftAdvice(
++      getOpenCraftSlots(
 +        {
 +          ...item,
 +          newMods: [
@@ -192,65 +187,37 @@ index 0000000..feb0b0f
 +          ],
 +        },
 +        [],
-+      )?.kind,
-+    ).toBe("incomplete");
++      ),
++    ).toBeUndefined();
 +  });
 +
-+  it("uses the existing slot limits and identifies a fractured roll", () => {
-+    const fractured = mod("prefix", ModifierType.Fractured);
-+    const item = {
-+      ...rareRing(),
-+      newMods: [fractured, mod("suffix"), mod("suffix")],
-+    };
-+    const filter = {
-+      ...createTestStatFilter(),
-+      text: "+60 maximum Life",
-+      sources: [{ modifier: fractured, stat: fractured.stats[0] }],
-+    };
-+    expect(getCraftAdvice(item, [filter])).toMatchObject({
-+      kind: "gear",
-+      openPrefixes: 2,
-+      openSuffixes: 1,
-+      fractured: ["+60 maximum Life"],
-+      strongMods: 3,
-+    });
-+  });
-+
-+  it("reports a full item and uses the jewel slot limit", () => {
++  it("uses the existing slot limits for rare rings and jewels", () => {
 +    const item = {
 +      ...rareRing(),
 +      newMods: [mod("prefix"), mod("prefix"), mod("suffix"), mod("suffix")],
 +    };
++    expect(getOpenCraftSlots(item, [])).toEqual({
++      openPrefixes: 1,
++      openSuffixes: 1,
++    });
 +    expect(
-+      getCraftAdvice({ ...item, category: ItemCategory.Jewel }, []),
-+    ).toMatchObject({
-+      kind: "gear",
++      getOpenCraftSlots({ ...item, category: ItemCategory.Jewel }, []),
++    ).toEqual({
 +      openPrefixes: 0,
 +      openSuffixes: 0,
 +    });
-+    expect(
-+      getCraftAdvice({ ...item, rarity: ItemRarity.Normal, newMods: [] }, [])
-+        ?.kind,
-+    ).toBe("base");
-+  });
-+
-+  it("calculates only the margin given the user's prices and budget", () => {
-+    expect(getCraftMargin(4, 10, 2)).toBe(4);
-+    expect(getCraftMargin(4, 5, 3)).toBe(-2);
-+    expect(getCraftMargin(4, NaN, 3)).toBeUndefined();
-+    expect(getCraftMargin(4, 7, -1)).toBeUndefined();
 +  });
 +});
 diff --git a/renderer/specs/web/price-check/craft-value.test.ts b/renderer/specs/web/price-check/craft-value.test.ts
 new file mode 100644
-index 0000000..c2378bd
+index 0000000..ad47362
 --- /dev/null
 +++ b/renderer/specs/web/price-check/craft-value.test.ts
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,261 @@
 +import { describe, expect, it } from "vitest";
 +import { ItemCategory, ItemRarity } from "@/parser";
 +import { createTestItem } from "@specs/helper";
-+import { getCraftAdvice } from "@/web/price-check/craft/craft-advice";
++import { getOpenCraftSlots } from "@/web/price-check/craft/craft-advice";
 +import { estimateCraftValue } from "@/web/price-check/craft/craft-value";
 +
 +const fixture = createTestItem();
@@ -261,7 +228,7 @@ index 0000000..c2378bd
 +  category: ItemCategory.Ring,
 +  rarity: ItemRarity.Rare,
 +};
-+const advice = getCraftAdvice(item, []);
++const advice = getOpenCraftSlots(item, []);
 +
 +function listing(
 +  accountName: string,
@@ -299,7 +266,7 @@ index 0000000..c2378bd
 +    const matching = [
 +      listing("a", 8),
 +      listing("b", 10),
-+      listing("c", 90),
++      listing("c", 11),
 +      listing("d", 12, 60),
 +      listing("e", 15, 65),
 +      listing("f", 60, 70),
@@ -308,7 +275,6 @@ index 0000000..c2378bd
 +      listing("other", 1, 70, "divine"),
 +    ];
 +    const result = estimateCraftValue(item, advice, matching);
-+    expect(result?.status).toBe("unclear");
 +    expect(result?.market).toMatchObject({
 +      percent: 50,
 +      before: 10,
@@ -334,9 +300,7 @@ index 0000000..c2378bd
 +    expect(
 +      estimateCraftValue({ ...item, isFractured: true }, advice, matching),
 +    ).toBeUndefined();
-+    expect(
-+      estimateCraftValue(item, { kind: "restricted" }, matching),
-+    ).toBeUndefined();
++    expect(estimateCraftValue(item, undefined, matching)).toBeUndefined();
 +  });
 +
 +  it("does not count a seller in both groups or use non-affix life rolls", () => {
@@ -361,7 +325,7 @@ index 0000000..c2378bd
 +    category: ItemCategory.Boots,
 +    info: { ...item.info, name: "Rawhide Boots", refName: "Rawhide Boots" },
 +  };
-+  const bootAdvice = getCraftAdvice(boots, []);
++  const bootAdvice = getOpenCraftSlots(boots, []);
 +  function bootListing(
 +    name: string,
 +    price: number,
@@ -395,8 +359,6 @@ index 0000000..c2378bd
 +    ];
 +    const estimate = estimateCraftValue(boots, bootAdvice, listings);
 +    expect(estimate).toMatchObject({
-+      status: "recommended",
-+      compared: 2,
 +      target: { ref: "# to maximum Life" },
 +      market: { percent: 100, before: 10, after: 20, afterCount: 3 },
 +    });
@@ -418,12 +380,11 @@ index 0000000..c2378bd
 +    // the stable option when the favorable quotes are removed.
 +    listings[4].priceAmount = 18;
 +    expect(estimateCraftValue(boots, bootAdvice, listings)).toMatchObject({
-+      status: "recommended",
 +      target: { ref: "# to maximum Life" },
 +    });
 +  });
 +
-+  it("shows no recommendation if the comparable upgrades list for less", () => {
++  it("returns nothing if comparable upgrades list for less", () => {
 +    const listings = [
 +      bootListing("a", 9),
 +      bootListing("b", 10),
@@ -432,9 +393,86 @@ index 0000000..c2378bd
 +      bootListing("e", 6, 26),
 +      bootListing("f", 7, 27),
 +    ];
-+    expect(estimateCraftValue(boots, bootAdvice, listings)?.status).toBe(
-+      "no-uplift",
-+    );
++    expect(estimateCraftValue(boots, bootAdvice, listings)).toBeUndefined();
++  });
++});
++
++describe("direct dagger craft recommendations", () => {
++  const dagger = {
++    ...item,
++    info: {
++      ...item.info,
++      name: "Ceremonial Dagger",
++      refName: "Ceremonial Dagger",
++    },
++    category: ItemCategory.Dagger,
++    itemLevel: 66,
++  };
++  const slots = { openPrefixes: 1, openSuffixes: 1 };
++
++  function daggerListing(seller: string, price: number, speed?: number) {
++    const entry = listing(seller, price, undefined, "regal");
++    entry.craftComparable.base = dagger.info.refName;
++    entry.craftComparable.level = 66;
++    if (speed) {
++      entry.craftComparable.mods.push({
++        group: "explicit",
++        hash: "explicit.stat_210067635",
++        text: `เพิ่มความเร็วในการโจมตี ${speed}%`,
++      });
++    }
++    return entry;
++  }
++
++  it("abstains when the loaded one-regal listings show no price gain", () => {
++    const listings = [
++      daggerListing("a", 1),
++      daggerListing("b", 1),
++      daggerListing("c", 1),
++      daggerListing("d", 1, 15),
++      daggerListing("e", 1, 17),
++      daggerListing("f", 1, 19),
++    ];
++    expect(estimateCraftValue(dagger, slots, listings)).toBeUndefined();
++  });
++
++  it("only proposes a concrete suffix when an open slot and uplift are supported", () => {
++    const listings = [
++      daggerListing("a", 1),
++      daggerListing("b", 1),
++      daggerListing("c", 1),
++      daggerListing("d", 2, 15),
++      daggerListing("e", 2, 17),
++      daggerListing("f", 2, 19),
++    ];
++    expect(estimateCraftValue(dagger, slots, listings)).toMatchObject({
++      target: { slot: "Suffix", minimum: 15, ref: "#% increased Attack Speed" },
++      market: { percent: 100, currency: "regal" },
++    });
++    expect(
++      estimateCraftValue(dagger, { ...slots, openSuffixes: 0 }, listings),
++    ).toBeUndefined();
++  });
++
++  it("suppresses a marginal or unstable difference", () => {
++    const marginal = [
++      daggerListing("a", 1),
++      daggerListing("b", 1),
++      daggerListing("c", 1),
++      daggerListing("d", 1.05, 15),
++      daggerListing("e", 1.06, 17),
++      daggerListing("f", 1.07, 19),
++    ];
++    expect(estimateCraftValue(dagger, slots, marginal)).toBeUndefined();
++    const noisy = [
++      daggerListing("a", 1),
++      daggerListing("b", 1),
++      daggerListing("c", 4),
++      daggerListing("d", 1, 15),
++      daggerListing("e", 3, 17),
++      daggerListing("f", 9, 19),
++    ];
++    expect(estimateCraftValue(dagger, slots, noisy)).toBeUndefined();
 +  });
 +});
 diff --git a/renderer/specs/web/price-check/trade/market-sample.test.ts b/renderer/specs/web/price-check/trade/market-sample.test.ts
@@ -1656,142 +1694,43 @@ index b8d51ae..a39c129 100644
    },
 diff --git a/renderer/src/web/price-check/craft/CraftAdvice.vue b/renderer/src/web/price-check/craft/CraftAdvice.vue
 new file mode 100644
-index 0000000..dcdaa44
+index 0000000..fff05bd
 --- /dev/null
 +++ b/renderer/src/web/price-check/craft/CraftAdvice.vue
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,57 @@
 +<template>
 +  <section
-+    v-if="advice"
-+    :key="item.rawText"
++    v-if="estimate"
 +    class="mb-2 rounded bg-gray-800 px-2 py-1 text-xs"
++    aria-live="polite"
 +  >
-+    <div aria-live="polite">
-+      <p class="font-semibold">
-+        {{ thai ? "แนวทางคราฟต์ก่อนขาย" : "Craft or sell" }}
-+      </p>
-+      <template v-if="estimate">
-+        <p
-+          v-if="estimate.status === 'recommended' && estimate.market"
-+          class="mt-1 font-semibold text-green-300"
-+        >
-+          {{ thai ? "แนะนำ" : "Recommended" }} ·
-+          {{ thai ? estimate.target.th : estimate.target.en }} ·
-+          {{ formatMargin(estimate.market.percent) }}%
-+        </p>
-+        <p
-+          v-else-if="estimate.status === 'unclear'"
-+          class="mt-1 text-yellow-300"
-+        >
-+          {{
-+            thai
-+              ? "ราคามีแนวโน้มขึ้น แต่ตัวอย่างยังไม่นิ่ง"
-+              : "Higher asking prices, but the comparison is unstable"
-+          }}
-+          · {{ thai ? estimate.target.th : estimate.target.en }}
-+          <template v-if="estimate.market">
-+            · {{ formatMargin(estimate.market.percent) }}%</template
-+          >
-+        </p>
-+        <p
-+          v-else-if="estimate.status === 'no-uplift'"
-+          class="mt-1 text-gray-400"
-+        >
-+          {{
-+            thai
-+              ? "ยังไม่พบส่วนเพิ่มราคาจากม็อดที่มีของเทียบ"
-+              : "No price uplift found for the upgrades with enough comparisons."
-+          }}
-+        </p>
-+        <p v-else class="mt-1 text-gray-400">
-+          {{
-+            thai
-+              ? "ยังมีของเทียบไม่พอประเมินเปอร์เซ็นต์"
-+              : "Too few comparable listings to estimate a percentage."
-+          }}
-+          · {{ thai ? estimate.target.th : estimate.target.en }}
-+        </p>
-+        <template v-if="estimate.market && estimate.status !== 'no-uplift'">
-+          <p class="text-gray-400">
-+            {{ thai ? "ราคากลางของประกาศ" : "Median asking prices" }}
-+            {{ estimate.market.before }} → {{ estimate.market.after }}
-+            {{ estimate.market.currency }} · {{ thai ? "ผู้ขาย" : "sellers" }}
-+            {{ estimate.market.beforeCount }}/{{ estimate.market.afterCount }}
-+          </p>
-+          <p class="text-gray-400">
-+            {{
-+              thai
-+                ? "เปรียบเทียบประกาศก่อนหักต้นทุน ม็อดอื่นของแต่ละชิ้นอาจต่างกัน"
-+                : "Asking-price comparison before crafting costs. Other rolls may differ."
-+            }}
-+          </p>
-+        </template>
-+      </template>
-+      <p v-else class="mt-1">{{ message }}</p>
-+    </div>
-+    <details
-+      v-if="advice.kind === 'gear' || advice.kind === 'base'"
-+      class="mt-1"
-+    >
-+      <summary class="cursor-pointer">
-+        {{ thai ? "รายละเอียดและงบคราฟต์" : "Crafting details and budget" }}
-+      </summary>
-+      <p class="mt-1">{{ message }}</p>
-+      <p v-if="advice.kind === 'gear'" class="mt-1 text-gray-400">
-+        {{ thai ? "ช่องว่าง" : "Open slots" }} · Prefix
-+        {{ advice.openPrefixes }} · Suffix {{ advice.openSuffixes }}
-+      </p>
-+      <p v-if="advice.fractured.length" class="mt-1 text-gray-400">
-+        {{ thai ? "ม็อดแตกร้าว" : "Fractured rolls" }} ·
-+        {{ advice.fractured.join(" / ") }}
-+      </p>
-+      <p
-+        v-else-if="advice.strongMods || advice.exceptional"
-+        class="mt-1 text-gray-400"
-+      >
-+        {{ facts }}
-+      </p>
-+      <p class="mt-1">
-+        {{
-+          thai
-+            ? "ใช้ราคาของเทียบในลีกเดียวกันและหน่วยเดียวกัน"
-+            : "Use comparable prices from the same league and in the same currency."
-+        }}
-+      </p>
-+      <div class="mt-1 flex flex-wrap gap-2">
-+        <label v-for="field in fields" :key="field.id">
-+          {{ thai ? field.th : field.en }}
-+          <input
-+            v-model="prices[field.id]"
-+            class="w-14 rounded bg-gray-900 px-1"
-+            type="number"
-+            min="0"
-+            step="any"
-+          />
-+        </label>
-+      </div>
-+      <p v-if="margin !== undefined" class="mt-1">
-+        {{ thai ? "ส่วนต่างถ้าคราฟต์สำเร็จตามเป้า" : "Margin if the craft succeeds" }}
-+        {{ formatMargin(margin) }}
-+      </p>
-+      <p class="mt-1 text-gray-400">
-+        {{
-+          thai
-+            ? "ราคาประกาศและงบที่กรอกยังไม่รวมโอกาสพลาด"
-+            : "Asking prices and entered budget do not account for failed attempts."
-+        }}
-+      </p>
-+    </details>
++    <p class="font-semibold text-green-300">
++      {{ thai ? "แนะนำให้เติม" : "Suggested craft" }} {{ estimate.target.slot }} ·
++      {{ thai ? estimate.target.th : estimate.target.en }} · {{ uplift }}
++    </p>
++    <p class="text-gray-400">
++      {{ thai ? "ราคากลางของประกาศ" : "Median asking prices" }}
++      {{ estimate.market.before }} → {{ estimate.market.after }}
++      {{ estimate.market.currency }} · {{ thai ? "ผู้ขาย" : "sellers" }}
++      {{ estimate.market.beforeCount }}/{{ estimate.market.afterCount }}
++    </p>
++    <p class="text-gray-400">
++      {{
++        thai
++          ? "ส่วนต่างราคาประกาศก่อนหักต้นทุน ผลคราฟต์และราคาขายจริงอาจต่างออกไป"
++          : "Asking-price difference before costs. Craft results and sale prices may vary."
++      }}
++    </p>
 +  </section>
 +</template>
 +
 +<script setup lang="ts">
-+import { computed, reactive, watch } from "vue";
++import { computed } from "vue";
 +import type { ParsedItem } from "@/parser";
 +import type { StatFilter } from "../filters/interfaces";
-+import { estimateCraftValue } from "./craft-value";
 +import type { PricingResult } from "../trade/pathofexile-trade";
-+import { getCraftAdvice, getCraftMargin } from "./craft-advice";
++import { getOpenCraftSlots } from "./craft-advice";
++import { estimateCraftValue } from "./craft-value";
 +
 +const props = defineProps<{
 +  item: ParsedItem;
@@ -1799,154 +1738,49 @@ index 0000000..dcdaa44
 +  thai: boolean;
 +  listings?: PricingResult[];
 +}>();
-+const fields = [
-+  { id: "asIs", th: "ขายตอนนี้", en: "As is" },
-+  { id: "finished", th: "ราคาของคราฟต์เสร็จ", en: "Finished" },
-+  { id: "budget", th: "งบคราฟต์", en: "Budget" },
-+] as const;
-+const prices = reactive<Record<(typeof fields)[number]["id"], string | number>>(
-+  {
-+    asIs: "",
-+    finished: "",
-+    budget: "",
-+  },
-+);
-+watch(
-+  () => props.item,
-+  () => {
-+    for (const field of fields) prices[field.id] = "";
-+  },
-+);
-+const advice = computed(() => getCraftAdvice(props.item, props.stats));
++
 +const estimate = computed(() =>
-+  estimateCraftValue(props.item, advice.value, props.listings ?? []),
++  estimateCraftValue(
++    props.item,
++    getOpenCraftSlots(props.item, props.stats),
++    props.listings ?? [],
++  ),
 +);
-+const margin = computed(() =>
-+  fields.some(({ id }) => prices[id] === "")
-+    ? undefined
-+    : getCraftMargin(
-+        Number(prices.asIs),
-+        Number(prices.finished),
-+        Number(prices.budget),
-+      ),
-+);
-+const formatMargin = (value: number) =>
-+  new Intl.NumberFormat(props.thai ? "th" : "en", {
-+    maximumFractionDigits: 2,
++const uplift = computed(() => {
++  const percent = estimate.value?.market.percent ?? 0;
++  return new Intl.NumberFormat(props.thai ? "th" : "en", {
++    style: "percent",
++    maximumFractionDigits: 1,
 +    signDisplay: "exceptZero",
-+  }).format(value);
-+
-+const facts = computed(() => {
-+  const plan = advice.value;
-+  if (!plan || !("strongMods" in plan)) return "";
-+  return [
-+    plan.strongMods
-+      ? props.thai
-+        ? `ม็อด T1–T2 ${plan.strongMods} บรรทัด`
-+        : `${plan.strongMods} T1–T2 affixes`
-+      : "",
-+    plan.exceptional
-+      ? props.thai
-+        ? "มีรูเกินจำนวนปกติของเบส"
-+        : "Extra socket capacity"
-+      : "",
-+  ]
-+    .filter(Boolean)
-+    .join(" · ");
-+});
-+
-+const message = computed(() => {
-+  const plan = advice.value;
-+  if (!plan) return "";
-+  const th = props.thai;
-+  if (plan.kind === "restricted")
-+    return th
-+      ? "ไอเท็มมีสถานะจำกัดการคราฟต์ทั่วไป เทียบประกาศในสถานะเดียวกันก่อนตั้งขาย"
-+      : "Standard crafting is restricted. Compare listings with the same item state.";
-+  if (plan.kind === "incomplete")
-+    return th
-+      ? "ข้อมูลม็อดไม่ครบ กรุณาตรวจช่องว่างและม็อดในเกมก่อนใช้เงินคราฟต์"
-+      : "Modifier information is incomplete. Verify affixes in game before spending.";
-+  if (plan.kind === "base")
-+    return th
-+      ? "เทียบราคาเบสที่ ilvl คุณภาพ และจำนวนรูใกล้กันก่อนตัดสินใจคราฟต์"
-+      : "Compare bases with similar item level, quality and sockets before crafting.";
-+  if (plan.fractured.length)
-+    return th
-+      ? "เช็กราคาเบสที่มีม็อดแตกร้าวเดียวกันก่อน แล้วเทียบกับของที่คราฟต์เสร็จ"
-+      : "Compare the same fracture as a base before pricing the finished craft.";
-+  if (!plan.rare)
-+    return th
-+      ? "ลองจำลองอัปเป็น Rare แล้วเทียบต้นทุนกับราคาขายสภาพเดิม"
-+      : "Simulate upgrading to rare and compare the cost with selling as is.";
-+  if (!plan.openPrefixes && !plan.openSuffixes)
-+    return th
-+      ? "ม็อดเต็มแล้ว เทียบราคาขายสภาพเดิมก่อน การเปลี่ยนม็อดอาจเสียค่าที่ดีอยู่"
-+      : "Affix slots are full. Compare the as-is price before risking existing rolls.";
-+  if (!plan.strongMods)
-+    return th
-+      ? "มีช่องเติมม็อด แต่ยังไม่พบม็อด T1–T2 ที่ยืนยันจากข้อความไอเท็ม ลองเทียบราคาขายสภาพเดิมก่อน"
-+      : "There is room to add a mod, with no verified T1–T2 affix. Check the as-is price first.";
-+  const prefix = {
-+    attack: th ? "ดาเมจที่เสริมแนวเดิม" : "damage aligned with the weapon",
-+    defence: th ? "ค่าป้องกันตามเบส" : "defence matching the base",
-+    caster: th
-+      ? "ดาเมจหรือเลเวลสกิลตามสาย"
-+      : "damage or skill levels for the same build",
-+    accessory: th ? "ค่าที่เสริมแนวบิลด์เดิม" : "a roll that supports the same build",
-+  }[plan.focus];
-+  return plan.openPrefixes
-+    ? th
-+      ? `ลองจำลองเติม Prefix ด้าน${prefix} แล้วเทียบราคากับต้นทุน`
-+      : `Simulate adding a prefix for ${prefix}, then compare the price and cost.`
-+    : th
-+      ? "ลองจำลองเติม Suffix ที่เกื้อหนุนม็อดเดิม เช่น ต้านทานหรือความเร็วตามประเภทไอเท็ม"
-+      : "Simulate a complementary suffix, such as resistance or speed where available.";
++  }).format(percent / 100);
 +});
 +</script>
 diff --git a/renderer/src/web/price-check/craft/craft-advice.ts b/renderer/src/web/price-check/craft/craft-advice.ts
 new file mode 100644
-index 0000000..82f3af5
+index 0000000..5ef7d65
 --- /dev/null
 +++ b/renderer/src/web/price-check/craft/craft-advice.ts
-@@ -0,0 +1,117 @@
-+import { ItemCategory, ItemRarity, itemIsModifiable } from "@/parser";
+@@ -0,0 +1,44 @@
++import { ItemRarity, itemIsModifiable } from "@/parser";
 +import type { ParsedItem } from "@/parser";
-+import { ARMOUR, MARTIAL_WEAPON, WEAPON } from "@/parser/meta";
-+import { EXPLICIT_MOD_TYPES, ModifierType } from "@/parser/modifiers";
++import { EXPLICIT_MOD_TYPES } from "@/parser/modifiers";
 +import { itemMaxModifiersBySlot } from "../filters/create-stat-filters";
 +import { ItemHasEmptyModifier } from "../filters/interfaces";
 +import type { StatFilter } from "../filters/interfaces";
 +
-+const ACCESSORIES = new Set([
-+  ItemCategory.Amulet,
-+  ItemCategory.Ring,
-+  ItemCategory.Belt,
-+  ItemCategory.Quiver,
-+  ItemCategory.Jewel,
-+]);
-+
-+export function getCraftAdvice(
++export function getOpenCraftSlots(
 +  item: ParsedItem,
 +  filters: readonly StatFilter[],
 +) {
-+  const category = item.category;
 +  if (
-+    !category ||
-+    !item.info.craftable ||
-+    (!ARMOUR.has(category) &&
-+      !WEAPON.has(category) &&
-+      !ACCESSORIES.has(category)) ||
-+    (item.rarity !== ItemRarity.Rare &&
-+      item.rarity !== ItemRarity.Magic &&
-+      item.rarity !== ItemRarity.Normal)
++    item.rarity !== ItemRarity.Rare ||
++    !itemIsModifiable(item) ||
++    item.isFractured ||
++    item.isUnidentified ||
++    item.isVeiled ||
++    item.unknownModifiers.length
 +  )
 +    return undefined;
-+
-+  if (!itemIsModifiable(item)) return { kind: "restricted" } as const;
-+  if (item.isUnidentified || item.isVeiled || item.unknownModifiers.length) {
-+    return { kind: "incomplete" } as const;
-+  }
 +
 +  const mods = item.newMods.filter((mod) =>
 +    EXPLICIT_MOD_TYPES.has(mod.info.type),
@@ -1958,86 +1792,30 @@ index 0000000..82f3af5
 +        (mod.info.generation !== "prefix" && mod.info.generation !== "suffix"),
 +    )
 +  ) {
-+    return { kind: "incomplete" } as const;
++    return undefined;
 +  }
 +
-+  const fractured = filters
-+    .filter(
-+      (stat) =>
-+        !stat.hidden &&
-+        stat.sources.some(
-+          (source) => source.modifier.info.type === ModifierType.Fractured,
-+        ),
-+    )
-+    .map((stat) => stat.text);
-+  const strongMods = mods.filter(
-+    (mod) => mod.info.tier === 1 || mod.info.tier === 2,
-+  ).length;
-+  const exceptional = Boolean(
-+    item.augmentSockets &&
-+    item.augmentSockets.current > item.augmentSockets.normal,
-+  );
-+  const reasons = {
-+    fractured: [...new Set(fractured)],
-+    strongMods,
-+    exceptional,
-+  };
-+
-+  if (item.rarity === ItemRarity.Normal)
-+    return { kind: "base", ...reasons } as const;
-+
 +  const capacity = itemMaxModifiersBySlot(item, [...filters]);
-+  const prefixes = mods.filter(
-+    ({ info }) => info.generation === "prefix",
-+  ).length;
-+  const suffixes = mods.filter(
-+    ({ info }) => info.generation === "suffix",
-+  ).length;
-+  const openPrefixes = capacity[ItemHasEmptyModifier.Prefix] - prefixes;
-+  const openSuffixes = capacity[ItemHasEmptyModifier.Suffix] - suffixes;
-+  if (openPrefixes < 0 || openSuffixes < 0)
-+    return { kind: "incomplete" } as const;
-+
-+  const focus = MARTIAL_WEAPON.has(category)
-+    ? "attack"
-+    : ARMOUR.has(category)
-+      ? "defence"
-+      : WEAPON.has(category)
-+        ? "caster"
-+        : "accessory";
-+
-+  return {
-+    kind: "gear",
-+    ...reasons,
-+    focus,
-+    openPrefixes,
-+    openSuffixes,
-+    rare: item.rarity === ItemRarity.Rare,
-+  } as const;
-+}
-+
-+export function getCraftMargin(asIs: number, finished: number, budget: number) {
-+  if (
-+    ![asIs, finished, budget].every(Number.isFinite) ||
-+    asIs <= 0 ||
-+    finished <= 0 ||
-+    budget < 0
-+  )
-+    return undefined;
-+  const margin = finished - asIs - budget;
-+  return Number.isFinite(margin) ? margin : undefined;
++  const openPrefixes =
++    capacity[ItemHasEmptyModifier.Prefix] -
++    mods.filter(({ info }) => info.generation === "prefix").length;
++  const openSuffixes =
++    capacity[ItemHasEmptyModifier.Suffix] -
++    mods.filter(({ info }) => info.generation === "suffix").length;
++  if (openPrefixes < 0 || openSuffixes < 0) return undefined;
++  return { openPrefixes, openSuffixes };
 +}
 diff --git a/renderer/src/web/price-check/craft/craft-value.ts b/renderer/src/web/price-check/craft/craft-value.ts
 new file mode 100644
-index 0000000..fbc3b0c
+index 0000000..fd0dc87
 --- /dev/null
 +++ b/renderer/src/web/price-check/craft/craft-value.ts
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,257 @@
 +import { ItemCategory, ItemRarity } from "@/parser";
 +import type { ParsedItem } from "@/parser";
-+import { ARMOUR } from "@/parser/meta";
++import { ARMOUR, MARTIAL_WEAPON } from "@/parser/meta";
 +import type { PricingResult } from "../trade/pathofexile-trade";
-+import type { getCraftAdvice } from "./craft-advice";
++import type { getOpenCraftSlots } from "./craft-advice";
 +
 +export interface CraftComparable {
 +  base: string;
@@ -2049,6 +1827,7 @@ index 0000000..fbc3b0c
 +
 +const targets = {
 +  movement: {
++    slot: "Prefix",
 +    ref: "#% increased Movement Speed",
 +    hash: "stat_2250533757",
 +    minimum: 25,
@@ -2058,6 +1837,7 @@ index 0000000..fbc3b0c
 +      /^(?:(\d+)% increased Movement Speed|เพิ่มความเร็วในการเคลื่อนที่ (\d+)%)$/i,
 +  },
 +  life: {
++    slot: "Prefix",
 +    ref: "# to maximum Life",
 +    hash: "stat_3299347043",
 +    minimum: 60,
@@ -2066,12 +1846,22 @@ index 0000000..fbc3b0c
 +    value: /^(?:\+?(\d+) to maximum Life|พลังชีวิตสูงสุด \+?(\d+))$/i,
 +  },
 +  casting: {
++    slot: "Suffix",
 +    ref: "#% increased Cast Speed",
 +    hash: "stat_2891184298",
 +    minimum: 15,
 +    th: "ความเร็วร่ายอย่างน้อย 15%",
 +    en: "at least 15% cast speed",
 +    value: /^(?:(\d+)% increased Cast Speed|เพิ่มความเร็วในการร่าย (\d+)%)$/i,
++  },
++  attackSpeed: {
++    slot: "Suffix",
++    ref: "#% increased Attack Speed",
++    hash: "stat_210067635",
++    minimum: 15,
++    th: "ความเร็วโจมตีอย่างน้อย 15%",
++    en: "at least 15% attack speed",
++    value: /^(?:(\d+)% increased Attack Speed|เพิ่มความเร็วในการโจมตี (\d+)%)$/i,
 +  },
 +};
 +
@@ -2085,11 +1875,11 @@ index 0000000..fbc3b0c
 +
 +export function craftValueTargets(
 +  item: ParsedItem,
-+  advice: ReturnType<typeof getCraftAdvice>,
++  advice: ReturnType<typeof getOpenCraftSlots>,
 +) {
 +  if (
-+    advice?.kind !== "gear" ||
-+    !advice.rare ||
++    !advice ||
++    item.rarity !== ItemRarity.Rare ||
 +    item.isFractured ||
 +    !item.category ||
 +    item.itemLevel == null
@@ -2124,12 +1914,21 @@ index 0000000..fbc3b0c
 +        )))
 +  )
 +    applicable.push(targets.casting);
++  if (
++    advice.openSuffixes > 0 &&
++    MARTIAL_WEAPON.has(item.category) &&
++    item.category !== ItemCategory.Crossbow &&
++    item.category !== ItemCategory.Trap
++  )
++    applicable.push(targets.attackSpeed);
 +  return applicable.filter(
 +    (target) => !item.statsByType.some(({ stat }) => stat.ref === target.ref),
 +  );
 +}
 +
 +const MIN_SELLERS = 3;
++const MIN_UPLIFT_PERCENT = 10;
++const MIN_CONSERVATIVE_UPLIFT_PERCENT = 5;
 +
 +function median(sorted: readonly number[]) {
 +  return (
@@ -2157,7 +1956,7 @@ index 0000000..fbc3b0c
 +
 +export function estimateCraftValue(
 +  item: ParsedItem,
-+  advice: ReturnType<typeof getCraftAdvice>,
++  advice: ReturnType<typeof getOpenCraftSlots>,
 +  listings: readonly Listing[],
 +) {
 +  const choices = craftValueTargets(item, advice);
@@ -2261,33 +2060,13 @@ index 0000000..fbc3b0c
 +    b.market.conservativePercent - a.market.conservativePercent ||
 +    Math.min(b.market.beforeCount, b.market.afterCount) -
 +      Math.min(a.market.beforeCount, a.market.afterCount);
-+  const supported = comparisons
++  return comparisons
 +    .filter(
-+      ({ market }) => market.percent > 0 && market.conservativePercent > 0,
++      ({ market }) =>
++        market.percent >= MIN_UPLIFT_PERCENT &&
++        market.conservativePercent >= MIN_CONSERVATIVE_UPLIFT_PERCENT,
 +    )
 +    .sort(byUplift)[0];
-+  if (supported)
-+    return {
-+      ...supported,
-+      status: "recommended" as const,
-+      compared: comparisons.length,
-+    };
-+
-+  const best = comparisons.sort(byUplift)[0];
-+  if (best)
-+    return {
-+      ...best,
-+      status:
-+        best.market.percent > 0 ? ("unclear" as const) : ("no-uplift" as const),
-+      compared: comparisons.length,
-+    };
-+
-+  return {
-+    target: choices[0],
-+    market: undefined,
-+    status: "insufficient" as const,
-+    compared: 0,
-+  };
 +}
 diff --git a/renderer/src/web/price-check/filters/create-stat-filters.ts b/renderer/src/web/price-check/filters/create-stat-filters.ts
 index 0a5e9e0..89e71dd 100644

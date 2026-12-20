@@ -1211,6 +1211,140 @@ index 0000000..e31c4eb
 +    ),
 +  ).toBe(true);
 +});
+diff --git a/renderer/specs/web/rate-limiter-cancel.test.ts b/renderer/specs/web/rate-limiter-cancel.test.ts
+new file mode 100644
+index 0000000..2b84b53
+--- /dev/null
++++ b/renderer/specs/web/rate-limiter-cancel.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it, vi } from "vitest";
++import { RateLimiter } from "@/web/price-check/trade/RateLimiter";
++
++describe("cancellable rate-limited requests", () => {
++  it("does not reserve a new slot for a request cancelled while waiting", async () => {
++    vi.useFakeTimers();
++    try {
++      const limiter = new RateLimiter(1, 5);
++      await limiter.wait();
++      const controller = new AbortController();
++      const pending = RateLimiter.waitMulti([limiter], controller.signal);
++      const rejected = expect(pending).rejects.toMatchObject({
++        name: "AbortError",
++      });
++      controller.abort();
++      await vi.advanceTimersByTimeAsync(5000);
++      await rejected;
++      expect(limiter.available).toBe(1);
++      expect(limiter.queue.value).toBe(0);
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++});
+diff --git a/renderer/specs/web/useTradeApi.test.ts b/renderer/specs/web/useTradeApi.test.ts
+index a7339a9..1b47f84 100644
+--- a/renderer/specs/web/useTradeApi.test.ts
++++ b/renderer/specs/web/useTradeApi.test.ts
+@@ -77,4 +77,99 @@ describe("useTradeApi", () => {
+       expect(requestResults).toHaveBeenCalledTimes(expectedCalls);
+     },
+   );
++
++  function deferredListings() {
++    let resolve!: (rows: PricingResult[]) => void;
++    let reject!: (error: Error) => void;
++    const promise = new Promise<PricingResult[]>((yes, no) => {
++      resolve = yes;
++      reject = no;
++    });
++    return { promise, resolve, reject };
++  }
++
++  function listing(id: string) {
++    return {
++      id,
++      accountName: id,
++      priceAmount: 1,
++      priceCurrency: "exalted",
++    } as PricingResult;
++  }
++
++  function mockSearch(ids: string[]) {
++    vi.mocked(createTradeRequest).mockReturnValue(
++      {} as ReturnType<typeof createTradeRequest>,
++    );
++    vi.mocked(requestTradeResultList).mockResolvedValue({
++      id: ids[0],
++      result: ids,
++      total: ids.length,
++    });
++  }
++
++  const filters = { trade: { league: "test" } } as ItemFilters;
++  const item = {} as ParsedItem;
++
++  it("publishes the first batch while remaining listings are still pending", async () => {
++    const first = deferredListings();
++    const second = deferredListings();
++    mockSearch(Array.from({ length: 11 }, (_, i) => `id-${i}`));
++    vi.mocked(requestResults)
++      .mockReturnValueOnce(first.promise)
++      .mockReturnValueOnce(second.promise);
++    const done = composableResult.search(filters, [], item);
++
++    await Promise.resolve();
++    expect(composableResult.loading.value).toBe("listings");
++    expect(composableResult.searchResult.value?.total).toBe(11);
++    expect(requestResults).toHaveBeenCalledTimes(1);
++
++    first.resolve([listing("first")]);
++    await Promise.resolve();
++    expect(
++      composableResult.groupedResults.value.map((result) => result.id),
++    ).toEqual(["first"]);
++    expect(composableResult.loading.value).toBe("listings");
++    expect(requestResults).toHaveBeenCalledTimes(2);
++
++    second.resolve([listing("second")]);
++    await done;
++    expect(
++      composableResult.groupedResults.value.map((result) => result.id),
++    ).toEqual(["first", "second"]);
++    expect(composableResult.loading.value).toBeNull();
++  });
++
++  it("stops a superseded search before it queues more batches", async () => {
++    const old = deferredListings();
++    mockSearch(Array.from({ length: 11 }, (_, i) => `old-${i}`));
++    vi.mocked(requestResults).mockReturnValueOnce(old.promise);
++    const oldSearch = composableResult.search(filters, [], item);
++    await Promise.resolve();
++    const oldSignal = vi.mocked(requestResults).mock.calls[0][2].signal;
++
++    mockSearch(["new"]);
++    vi.mocked(requestResults).mockResolvedValueOnce([listing("new")]);
++    await composableResult.search(filters, [], item);
++    expect(oldSignal?.aborted).toBe(true);
++
++    old.resolve([listing("old")]);
++    await oldSearch;
++    expect(requestResults).toHaveBeenCalledTimes(2);
++    expect(
++      composableResult.groupedResults.value.map((result) => result.id),
++    ).toEqual(["new"]);
++  });
++
++  it("retains the displayed rows if a later batch fails", async () => {
++    mockSearch(Array.from({ length: 11 }, (_, i) => `id-${i}`));
++    vi.mocked(requestResults)
++      .mockResolvedValueOnce([listing("first")])
++      .mockRejectedValueOnce(new Error("later batch failed"));
++    await composableResult.search(filters, [], item);
++    expect(composableResult.groupedResults.value[0]?.id).toBe("first");
++    expect(composableResult.error.value).toBeNull();
++    expect(composableResult.listingsError.value).toBe("later batch failed");
++  });
+ });
 diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
 index ffb56ee..1cc3751 100644
 --- a/renderer/src/parser/Parser.ts
@@ -2552,14 +2686,117 @@ index 0000000..40ebc2a
 +): boolean {
 +  return itemChanged && initialSearchEnabled && !veiled;
 +}
+diff --git a/renderer/src/web/price-check/trade/RateLimiter.ts b/renderer/src/web/price-check/trade/RateLimiter.ts
+index bd35921..ba5e9a0 100644
+--- a/renderer/src/web/price-check/trade/RateLimiter.ts
++++ b/renderer/src/web/price-check/trade/RateLimiter.ts
+@@ -40,7 +40,11 @@ export class RateLimiter {
+     this.stack.push(handle);
+   }
+ 
+-  static async waitMulti(limiters: Iterable<RateLimiter>): Promise<void> {
++  static async waitMulti(
++    limiters: Iterable<RateLimiter>,
++    signal?: AbortSignal,
++  ): Promise<void> {
++    signal?.throwIfAborted();
+     const _limiters = Array.from(limiters);
+ 
+     try {
+@@ -50,18 +54,19 @@ export class RateLimiter {
+         e instanceof Error &&
+         e.message === "RateLimiter is no longer active"
+       ) {
+-        return this.waitMulti(limiters);
++        return this.waitMulti(limiters, signal);
+       } else {
+         throw e;
+       }
+     }
+ 
++    signal?.throwIfAborted();
+     if (_limiters.every((rl) => !rl.isFullyUtilized)) {
+       _limiters.forEach((rl) => {
+         rl.wait();
+       });
+     } else {
+-      return this.waitMulti(limiters);
++      return this.waitMulti(limiters, signal);
+     }
+   }
+ 
+diff --git a/renderer/src/web/price-check/trade/TradeBulk.vue b/renderer/src/web/price-check/trade/TradeBulk.vue
+index 67b361e..cc94d24 100644
+--- a/renderer/src/web/price-check/trade/TradeBulk.vue
++++ b/renderer/src/web/price-check/trade/TradeBulk.vue
+@@ -173,14 +173,11 @@ import { AppConfig } from "@/web/Config";
+ import { ItemFilters } from "../filters/interfaces";
+ import { ParsedItem } from "@/parser";
+ import { PriceCheckWidget } from "@/web/overlay/interfaces";
+-import { artificialSlowdown } from "./artificial-slowdown";
+ import OnlineFilter from "./OnlineFilter.vue";
+ import TradeLinks from "./TradeLinks.vue";
+ import { Host } from "@/web/background/IPC";
+ import { useBulkApi } from "./bulk-api";
+ 
+-const slowdown = artificialSlowdown(900);
+-
+ export default defineComponent({
+   components: { OnlineFilter, TradeLinks, UiErrorBox },
+   props: {
+@@ -206,17 +203,9 @@ export default defineComponent({
+       widget.value.coreCurrency === "exalted" ? "xchgExalted" : "xchgChaos",
+     );
+ 
+-    watch(
+-      () => props.item,
+-      (item) => {
+-        slowdown.reset(item);
+-      },
+-      { immediate: true },
+-    );
+-
+     const selectedResults = computed(() => {
+       const arr = Array(8);
+-      if (!slowdown.isReady.value || !result.value) return arr;
++      if (!result.value) return arr;
+ 
+       const listed = result.value[selectedCurr.value].listedLazy.value;
+       arr.splice(0, listed.length, ...listed);
 diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
-index 13ed91b..22d2f52 100644
+index 13ed91b..8b6d2ef 100644
 --- a/renderer/src/web/price-check/trade/TradeListing.vue
 +++ b/renderer/src/web/price-check/trade/TradeListing.vue
-@@ -11,6 +11,28 @@
+@@ -11,6 +11,54 @@
        <trade-links v-if="list" :get-link="makeTradeLink" />
      </div>
  
++    <p
++      v-if="loading && !groupedResults.length"
++      class="mb-2 px-2 text-xs text-gray-400"
++      aria-live="polite"
++    >
++      {{
++        loading === "search"
++          ? isThai
++            ? "กำลังค้นหาไอเท็มบนเว็บเทรด…"
++            : "Searching the trade market…"
++          : isThai
++            ? "พบรายการแล้ว กำลังโหลดราคา…"
++            : "Matches found. Loading listing prices…"
++      }}
++    </p>
++    <p
++      v-if="listingsError"
++      class="mb-2 px-2 text-xs text-orange-400"
++      :title="listingsError"
++    >
++      {{
++        isThai
++          ? "โหลดประกาศเพิ่มเติมไม่สำเร็จ แสดงราคาที่โหลดได้แล้ว"
++          : "Could not load more listings. Showing loaded prices."
++      }}
++    </p>
 +    <div
 +      v-if="marketSample"
 +      class="mb-2 flex flex-wrap items-center gap-2 px-2 text-xs"
@@ -2585,7 +2822,37 @@ index 13ed91b..22d2f52 100644
      <div class="layout-column overflow-y-auto overflow-x-hidden">
        <table class="table-stripped w-full">
          <thead>
-@@ -135,6 +157,8 @@ import {
+@@ -52,20 +100,15 @@
+           </tr>
+         </thead>
+         <tbody style="overflow: scroll">
+-          <template v-for="(result, idx) in groupedResults">
+-            <tr v-if="!result" :key="idx">
+-              <td colspan="100" class="text-transparent">***</td>
+-            </tr>
+-            <trade-item
+-              v-else
+-              :key="result.id"
+-              :result="result"
+-              :item="item"
+-              :show-seller="showSeller"
+-              :item-level="filters.itemLevel"
+-              :quality="filters.quality"
+-            />
+-          </template>
++          <trade-item
++            v-for="result in groupedResults"
++            :key="result.id"
++            :result="result"
++            :item="item"
++            :show-seller="showSeller"
++            :item-level="filters.itemLevel"
++            :quality="filters.quality"
++          />
+         </tbody>
+       </table>
+       <!-- LIKELY PRICE FIXED -->
+@@ -135,13 +178,14 @@ import {
  import { useI18nNs } from "@/web/i18n";
  import UiPopover from "@/web/ui/Popover.vue";
  import UiErrorBox from "@/web/ui/UiErrorBox.vue";
@@ -2594,38 +2861,57 @@ index 13ed91b..22d2f52 100644
  import { createTradeRequest } from "./pathofexile-trade";
  import { getTradeEndpoint } from "./common";
  import { AppConfig } from "@/web/Config";
-@@ -156,6 +180,7 @@ const slowdown = artificialSlowdown(900);
- const SHOW_RESULTS = 20;
+ import { PriceCheckWidget } from "@/web/overlay/interfaces";
+ import { ItemFilters, StatFilter } from "../filters/interfaces";
+ import { ItemCategory, ParsedItem } from "@/parser";
+-import { artificialSlowdown } from "./artificial-slowdown";
+ import ItemQuickPrice from "@/web/ui/ItemQuickPrice.vue";
+ import OnlineFilter from "./OnlineFilter.vue";
+ import TradeLinks from "./TradeLinks.vue";
+@@ -151,11 +195,8 @@ import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
+ import ItemSumPrice from "@/web/ui/ItemSumPrice.vue";
+ import ExtractionValue from "./ExtractionValue.vue";
  
+-const slowdown = artificialSlowdown(900);
+-
+-const SHOW_RESULTS = 20;
+-
  export default defineComponent({
 +  emits: ["broaden", "craft-sample"],
    components: {
      ExtractionValue,
      ItemQuickPrice,
-@@ -180,7 +205,7 @@ export default defineComponent({
+@@ -180,17 +221,46 @@ export default defineComponent({
        required: true,
      },
    },
 -  setup(props) {
 +  setup(props, { emit }) {
      const widget = computed(() => AppConfig<PriceCheckWidget>("price-check")!);
++    const {
++      error,
++      listingsError,
++      loading,
++      searchResult,
++      groupedResults,
++      fetchResults,
++      search,
++      cancel,
++    } = useTradeApi();
      watch(
-       () => props.item,
-@@ -190,7 +215,36 @@ export default defineComponent({
-       { immediate: true },
-     );
- 
--    const { error, searchResult, groupedResults, search } = useTradeApi();
-+    const { error, searchResult, groupedResults, fetchResults, search } =
-+      useTradeApi();
-+    watch(
+-      () => props.item,
+-      (item) => {
+-        slowdown.reset(item);
+-      },
 +      () => (error.value ? [] : fetchResults.value.slice()),
 +      (sample) => emit("craft-sample", sample),
-+      { immediate: true },
-+    );
+       { immediate: true },
+     );
+-
+-    const { error, searchResult, groupedResults, search } = useTradeApi();
 +    const isThai = computed(() => AppConfig().language === "th");
 +    const marketSample = computed(() =>
-+      searchResult.value
++      searchResult.value && !loading.value
 +        ? summarizeMarketSample(searchResult.value.total, fetchResults.value)
 +        : null,
 +    );
@@ -2649,7 +2935,7 @@ index 13ed91b..22d2f52 100644
  
      const showBrowser = inject<(url: string) => void>("builtin-browser")!;
  
-@@ -199,7 +253,11 @@ export default defineComponent({
+@@ -199,7 +269,11 @@ export default defineComponent({
      function makeTradeLink() {
        return searchResult.value
          ? `https://${getTradeEndpoint()}/trade2/search/poe2/${props.filters.trade.league}/${searchResult.value.id}`
@@ -2662,19 +2948,42 @@ index 13ed91b..22d2f52 100644
      }
  
      // Shift Key Detection
-@@ -230,6 +288,12 @@ export default defineComponent({
+@@ -223,6 +297,7 @@ export default defineComponent({
+     });
+ 
+     onUnmounted(() => {
++      cancel();
+       window.removeEventListener("keydown", handleKeyDown);
+       window.removeEventListener("keyup", handleKeyUp);
+     });
+@@ -230,18 +305,15 @@ export default defineComponent({
      return {
        t,
        list: searchResult,
+-      groupedResults: computed(() => {
+-        if (!slowdown.isReady.value) {
+-          return Array<undefined>(SHOW_RESULTS);
+-        } else {
+-          return [
+-            ...groupedResults.value,
+-            ...(groupedResults.value.length < SHOW_RESULTS
+-              ? Array<undefined>(SHOW_RESULTS - groupedResults.value.length)
+-              : []),
+-          ];
+-        }
+-      }),
 +      isThai,
 +      marketSample,
 +      marketMessage,
 +      loosenFilter: computed(() =>
 +        broadeningCandidate(props.stats, props.item.category),
 +      ),
-       groupedResults: computed(() => {
-         if (!slowdown.isReady.value) {
-           return Array<undefined>(SHOW_RESULTS);
++      groupedResults,
++      listingsError,
++      loading,
+       execSearch: () => {
+         search(props.filters, props.stats, props.item);
+       },
 diff --git a/renderer/src/web/price-check/trade/market-sample.ts b/renderer/src/web/price-check/trade/market-sample.ts
 new file mode 100644
 index 0000000..96a3dc5
@@ -2739,7 +3048,7 @@ index 0000000..96a3dc5
 +  return candidate;
 +}
 diff --git a/renderer/src/web/price-check/trade/pathofexile-trade.ts b/renderer/src/web/price-check/trade/pathofexile-trade.ts
-index 0bcec46..4c82b03 100644
+index 0bcec46..c272e3b 100644
 --- a/renderer/src/web/price-check/trade/pathofexile-trade.ts
 +++ b/renderer/src/web/price-check/trade/pathofexile-trade.ts
 @@ -1,3 +1,4 @@
@@ -2813,7 +3122,56 @@ index 0bcec46..4c82b03 100644
    inDemand?: boolean;
    gone?: boolean;
  }
-@@ -1447,6 +1500,7 @@ export async function requestResults(
+@@ -1295,7 +1348,9 @@ const cache = new Cache();
+ export async function requestTradeResultList(
+   body: TradeRequest,
+   leagueId: string,
++  signal?: AbortSignal,
+ ): Promise<SearchResult> {
++  signal?.throwIfAborted();
+   let data = cache.get<SearchResult>([body, leagueId]);
+ 
+   if (!data) {
+@@ -1304,7 +1359,8 @@ export async function requestTradeResultList(
+       { count: 1, limiters: RATE_LIMIT_RULES.FETCH },
+     ]);
+ 
+-    await RateLimiter.waitMulti(RATE_LIMIT_RULES.SEARCH);
++    await RateLimiter.waitMulti(RATE_LIMIT_RULES.SEARCH, signal);
++    signal?.throwIfAborted();
+ 
+     const response = await Host.proxy(
+       `${getTradeEndpoint()}/api/trade2/search/${leagueId}`,
+@@ -1339,8 +1395,9 @@ export async function requestTradeResultList(
+ export async function requestResults(
+   queryId: string,
+   resultIds: string[],
+-  opts: { accountName: string },
++  opts: { accountName: string; signal?: AbortSignal },
+ ): Promise<PricingResult[]> {
++  opts.signal?.throwIfAborted();
+   const { cachedCurrencyByQuery, xchgRateCurrency } = usePoeninja();
+   // Solves cached results showing random incorrect values
+   cache.purgeIfDifferentCurrency(xchgRateCurrency.value?.id);
+@@ -1348,7 +1405,8 @@ export async function requestResults(
+   let data = cache.get<FetchResult[]>(resultIds);
+ 
+   if (!data) {
+-    await RateLimiter.waitMulti(RATE_LIMIT_RULES.FETCH);
++    await RateLimiter.waitMulti(RATE_LIMIT_RULES.FETCH, opts.signal);
++    opts.signal?.throwIfAborted();
+ 
+     const response = await Host.proxy(
+       `${getTradeEndpoint()}/api/trade2/fetch/${resultIds.join(",")}?query=${queryId}`,
+@@ -1371,6 +1429,7 @@ export async function requestResults(
+     );
+   }
+ 
++  opts.signal?.throwIfAborted();
+   return data.map<PricingResult>((result) => {
+     let displayItem: DisplayItem | undefined;
+     try {
+@@ -1447,6 +1506,7 @@ export async function requestResults(
            : "online"
          : "offline",
        displayItem,
@@ -2822,15 +3180,177 @@ index 0bcec46..4c82b03 100644
        gone: result.gone,
      };
 diff --git a/renderer/src/web/price-check/trade/trade-api.ts b/renderer/src/web/price-check/trade/trade-api.ts
-index fb2fbf1..d407256 100644
+index fb2fbf1..745e751 100644
 --- a/renderer/src/web/price-check/trade/trade-api.ts
 +++ b/renderer/src/web/price-check/trade/trade-api.ts
-@@ -128,5 +128,5 @@ export function useTradeApi() {
+@@ -1,6 +1,6 @@
+ import { ParsedItem } from "@/parser";
+ import { AppConfig } from "@/web/Config";
+-import { shallowRef, computed, shallowReactive } from "vue";
++import { shallowRef, computed } from "vue";
+ import { ItemFilters, StatFilter } from "../filters/interfaces";
+ import {
+   SearchResult,
+@@ -10,12 +10,16 @@ import {
+   requestResults,
+ } from "@/web/price-check/trade/pathofexile-trade";
+ 
++const FETCH_BATCH_SIZE = 10;
++const INITIAL_RESULTS = 20;
+ const API_FETCH_LIMIT = 100;
+ const MIN_NOT_GROUPED = 7;
+ const MIN_GROUPED = 10;
+ 
+ export function useTradeApi() {
+-  let searchId = 0;
++  let activeSearch: AbortController | undefined;
++  const loading = shallowRef<"search" | "listings" | null>(null);
++  const listingsError = shallowRef<string | null>(null);
+   const error = shallowRef<string | null>(null);
+   const searchResult = shallowRef<SearchResult | null>(null);
+   const fetchResults = shallowRef<PricingResult[]>([]);
+@@ -48,85 +52,78 @@ export function useTradeApi() {
+     return out;
+   });
+ 
++  function cancel() {
++    activeSearch?.abort();
++    activeSearch = undefined;
++    loading.value = null;
++  }
++
+   async function search(
+     filters: ItemFilters,
+     stats: StatFilter[],
+     item: ParsedItem,
+   ) {
+-    try {
+-      searchId += 1;
+-      error.value = null;
+-      searchResult.value = null;
+-      const _fetchResults: PricingResult[] = shallowReactive([]);
+-      fetchResults.value = _fetchResults;
++    cancel();
++    const controller = new AbortController();
++    activeSearch = controller;
++    const { signal } = controller;
++    error.value = null;
++    listingsError.value = null;
++    searchResult.value = null;
++    fetchResults.value = [];
++    loading.value = "search";
+ 
+-      const _searchId = searchId;
++    try {
+       const request = createTradeRequest(filters, stats, item);
+-      const _searchResult = await requestTradeResultList(
++      const results = await requestTradeResultList(
+         request,
+         filters.trade.league,
++        signal,
+       );
+-      if (_searchId !== searchId) {
+-        return;
+-      }
+-      searchResult.value = _searchResult;
++      if (signal.aborted) return;
++      searchResult.value = results;
++      if (!results.result.length) return;
++      loading.value = "listings";
+ 
+-      // first two req are parallel, then sequential on demand
+-      {
+-        const r1 =
+-          _searchResult.result.length > 0
+-            ? requestResults(
+-                _searchResult.id,
+-                _searchResult.result.slice(0, 10),
+-                { accountName: AppConfig().accountName },
+-              ).then((results) => {
+-                _fetchResults.push(...results);
+-              })
+-            : Promise.resolve();
+-        const r2 =
+-          _searchResult.result.length > 10
+-            ? requestResults(
+-                _searchResult.id,
+-                _searchResult.result.slice(10, 20),
+-                { accountName: AppConfig().accountName },
+-              ).then(async (results) => {
+-                await r1.then(() => {
+-                  _fetchResults.push(...results);
+-                });
+-              })
+-            : Promise.resolve();
+-        await Promise.all([r1, r2]);
+-      }
+-
+-      let fetched = 20;
+-      async function fetchMore(): Promise<void> {
+-        if (_searchId !== searchId) return;
+-        const totalGrouped = groupedResults.value.length;
+-        const totalNotGrouped = groupedResults.value.reduce(
+-          (len, res) => (res.listedTimes <= 2 ? len + 1 : len),
+-          0,
+-        );
++      const accountName = AppConfig().accountName;
++      const available = Math.min(results.result.length, API_FETCH_LIMIT);
++      for (let offset = 0; offset < available; offset += FETCH_BATCH_SIZE) {
+         if (
+-          (totalNotGrouped < MIN_NOT_GROUPED || totalGrouped < MIN_GROUPED) &&
+-          fetched < _searchResult.result.length &&
+-          fetched < API_FETCH_LIMIT
+-        ) {
+-          await requestResults(
+-            _searchResult.id,
+-            _searchResult.result.slice(fetched, fetched + 10),
+-            { accountName: AppConfig().accountName },
+-          ).then((results) => {
+-            _fetchResults.push(...results);
+-          });
+-          fetched += 10;
+-          await fetchMore();
+-        }
++          offset >= INITIAL_RESULTS &&
++          groupedResults.value.length >= MIN_GROUPED &&
++          groupedResults.value.filter((result) => result.listedTimes <= 2)
++            .length >= MIN_NOT_GROUPED
++        )
++          break;
++        const listings = await requestResults(
++          results.id,
++          results.result.slice(offset, offset + FETCH_BATCH_SIZE),
++          { accountName, signal },
++        );
++        if (signal.aborted) return;
++        fetchResults.value = [...fetchResults.value, ...listings];
+       }
+-      await fetchMore();
+     } catch (err) {
+-      error.value = (err as Error).message;
++      if (signal.aborted) return;
++      const message = (err as Error).message;
++      if (fetchResults.value.length) listingsError.value = message;
++      else error.value = message;
++    } finally {
++      if (activeSearch === controller) {
++        activeSearch = undefined;
++        loading.value = null;
++      }
      }
    }
  
 -  return { error, searchResult, groupedResults, search };
-+  return { error, searchResult, groupedResults, fetchResults, search };
++  return {
++    error,
++    listingsError,
++    loading,
++    searchResult,
++    groupedResults,
++    fetchResults,
++    search,
++    cancel,
++  };
  }
 diff --git a/renderer/src/web/price-check/trade/trade-search-link.ts b/renderer/src/web/price-check/trade/trade-search-link.ts
 new file mode 100644

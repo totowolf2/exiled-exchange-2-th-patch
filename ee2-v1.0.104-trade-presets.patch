@@ -1242,10 +1242,10 @@ index 0000000..2b84b53
 +  });
 +});
 diff --git a/renderer/specs/web/useTradeApi.test.ts b/renderer/specs/web/useTradeApi.test.ts
-index a7339a9..1b47f84 100644
+index a7339a9..8ff6230 100644
 --- a/renderer/specs/web/useTradeApi.test.ts
 +++ b/renderer/specs/web/useTradeApi.test.ts
-@@ -77,4 +77,99 @@ describe("useTradeApi", () => {
+@@ -77,4 +77,114 @@ describe("useTradeApi", () => {
        expect(requestResults).toHaveBeenCalledTimes(expectedCalls);
      },
    );
@@ -1283,40 +1283,42 @@ index a7339a9..1b47f84 100644
 +  const filters = { trade: { league: "test" } } as ItemFilters;
 +  const item = {} as ParsedItem;
 +
-+  it("publishes the first batch while remaining listings are still pending", async () => {
-+    const first = deferredListings();
-+    const second = deferredListings();
++  it.each([0, 1])("publishes batch %i as soon as it arrives", async (ready) => {
++    const batches = [deferredListings(), deferredListings()];
++    const ids = ["first", "second"];
 +    mockSearch(Array.from({ length: 11 }, (_, i) => `id-${i}`));
 +    vi.mocked(requestResults)
-+      .mockReturnValueOnce(first.promise)
-+      .mockReturnValueOnce(second.promise);
++      .mockReturnValueOnce(batches[0].promise)
++      .mockReturnValueOnce(batches[1].promise);
 +    const done = composableResult.search(filters, [], item);
 +
 +    await Promise.resolve();
 +    expect(composableResult.loading.value).toBe("listings");
 +    expect(composableResult.searchResult.value?.total).toBe(11);
-+    expect(requestResults).toHaveBeenCalledTimes(1);
++    expect(requestResults).toHaveBeenCalledTimes(2);
 +
-+    first.resolve([listing("first")]);
++    batches[ready].resolve([listing(ids[ready])]);
 +    await Promise.resolve();
 +    expect(
 +      composableResult.groupedResults.value.map((result) => result.id),
-+    ).toEqual(["first"]);
++    ).toEqual([ids[ready]]);
 +    expect(composableResult.loading.value).toBe("listings");
-+    expect(requestResults).toHaveBeenCalledTimes(2);
 +
-+    second.resolve([listing("second")]);
++    const pending = 1 - ready;
++    batches[pending].resolve([listing(ids[pending])]);
 +    await done;
 +    expect(
 +      composableResult.groupedResults.value.map((result) => result.id),
-+    ).toEqual(["first", "second"]);
++    ).toEqual(ids);
 +    expect(composableResult.loading.value).toBeNull();
 +  });
 +
 +  it("stops a superseded search before it queues more batches", async () => {
 +    const old = deferredListings();
-+    mockSearch(Array.from({ length: 11 }, (_, i) => `old-${i}`));
-+    vi.mocked(requestResults).mockReturnValueOnce(old.promise);
++    mockSearch(Array.from({ length: 21 }, (_, i) => `old-${i}`));
++    vi.mocked(requestResults)
++      .mockReturnValueOnce(old.promise)
++      .mockResolvedValueOnce([listing("old-second")]);
 +    const oldSearch = composableResult.search(filters, [], item);
 +    await Promise.resolve();
 +    const oldSignal = vi.mocked(requestResults).mock.calls[0][2].signal;
@@ -1328,22 +1330,35 @@ index a7339a9..1b47f84 100644
 +
 +    old.resolve([listing("old")]);
 +    await oldSearch;
-+    expect(requestResults).toHaveBeenCalledTimes(2);
++    expect(requestResults).toHaveBeenCalledTimes(3);
 +    expect(
 +      composableResult.groupedResults.value.map((result) => result.id),
 +    ).toEqual(["new"]);
 +  });
 +
-+  it("retains the displayed rows if a later batch fails", async () => {
-+    mockSearch(Array.from({ length: 11 }, (_, i) => `id-${i}`));
-+    vi.mocked(requestResults)
-+      .mockResolvedValueOnce([listing("first")])
-+      .mockRejectedValueOnce(new Error("later batch failed"));
-+    await composableResult.search(filters, [], item);
-+    expect(composableResult.groupedResults.value[0]?.id).toBe("first");
-+    expect(composableResult.error.value).toBeNull();
-+    expect(composableResult.listingsError.value).toBe("later batch failed");
-+  });
++  it.each([
++    [0, ["id-10"]],
++    [1, ["id-0"]],
++    [2, ["id-0", "id-10"]],
++  ] as const)(
++    "retains usable rows if batch %i fails",
++    async (failedBatch, expected) => {
++      mockSearch(Array.from({ length: 21 }, (_, i) => `id-${i}`));
++      vi.mocked(requestResults).mockImplementation(async (_, [firstId]) => {
++        if (firstId === `id-${failedBatch * 10}`) {
++          throw new Error("batch failed");
++        }
++        return [listing(firstId)];
++      });
++
++      await composableResult.search(filters, [], item);
++      expect(
++        composableResult.groupedResults.value.map((result) => result.id),
++      ).toEqual(expected);
++      expect(composableResult.error.value).toBeNull();
++      expect(composableResult.listingsError.value).toBe("batch failed");
++    },
++  );
  });
 diff --git a/renderer/src/parser/Parser.ts b/renderer/src/parser/Parser.ts
 index ffb56ee..1cc3751 100644
@@ -2764,15 +2779,15 @@ index 67b361e..cc94d24 100644
        const listed = result.value[selectedCurr.value].listedLazy.value;
        arr.splice(0, listed.length, ...listed);
 diff --git a/renderer/src/web/price-check/trade/TradeListing.vue b/renderer/src/web/price-check/trade/TradeListing.vue
-index 13ed91b..8b6d2ef 100644
+index 13ed91b..374635c 100644
 --- a/renderer/src/web/price-check/trade/TradeListing.vue
 +++ b/renderer/src/web/price-check/trade/TradeListing.vue
-@@ -11,6 +11,54 @@
+@@ -11,6 +11,58 @@
        <trade-links v-if="list" :get-link="makeTradeLink" />
      </div>
  
 +    <p
-+      v-if="loading && !groupedResults.length"
++      v-if="loading && !marketSample"
 +      class="mb-2 px-2 text-xs text-gray-400"
 +      aria-live="polite"
 +    >
@@ -2781,9 +2796,13 @@ index 13ed91b..8b6d2ef 100644
 +          ? isThai
 +            ? "กำลังค้นหาไอเท็มบนเว็บเทรด…"
 +            : "Searching the trade market…"
-+          : isThai
-+            ? "พบรายการแล้ว กำลังโหลดราคา…"
-+            : "Matches found. Loading listing prices…"
++          : groupedResults.length
++            ? isThai
++              ? "กำลังโหลดประกาศเพิ่ม…"
++              : "Loading more listings…"
++            : isThai
++              ? "พบรายการแล้ว กำลังโหลดราคา…"
++              : "Matches found. Loading listing prices…"
 +      }}
 +    </p>
 +    <p
@@ -2822,7 +2841,7 @@ index 13ed91b..8b6d2ef 100644
      <div class="layout-column overflow-y-auto overflow-x-hidden">
        <table class="table-stripped w-full">
          <thead>
-@@ -52,20 +100,15 @@
+@@ -52,20 +104,15 @@
            </tr>
          </thead>
          <tbody style="overflow: scroll">
@@ -2852,7 +2871,7 @@ index 13ed91b..8b6d2ef 100644
          </tbody>
        </table>
        <!-- LIKELY PRICE FIXED -->
-@@ -135,13 +178,14 @@ import {
+@@ -135,13 +182,14 @@ import {
  import { useI18nNs } from "@/web/i18n";
  import UiPopover from "@/web/ui/Popover.vue";
  import UiErrorBox from "@/web/ui/UiErrorBox.vue";
@@ -2868,7 +2887,7 @@ index 13ed91b..8b6d2ef 100644
  import ItemQuickPrice from "@/web/ui/ItemQuickPrice.vue";
  import OnlineFilter from "./OnlineFilter.vue";
  import TradeLinks from "./TradeLinks.vue";
-@@ -151,11 +195,8 @@ import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
+@@ -151,11 +199,8 @@ import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
  import ItemSumPrice from "@/web/ui/ItemSumPrice.vue";
  import ExtractionValue from "./ExtractionValue.vue";
  
@@ -2881,7 +2900,7 @@ index 13ed91b..8b6d2ef 100644
    components: {
      ExtractionValue,
      ItemQuickPrice,
-@@ -180,17 +221,46 @@ export default defineComponent({
+@@ -180,17 +225,49 @@ export default defineComponent({
        required: true,
      },
    },
@@ -2910,11 +2929,14 @@ index 13ed91b..8b6d2ef 100644
 -
 -    const { error, searchResult, groupedResults, search } = useTradeApi();
 +    const isThai = computed(() => AppConfig().language === "th");
-+    const marketSample = computed(() =>
-+      searchResult.value && !loading.value
-+        ? summarizeMarketSample(searchResult.value.total, fetchResults.value)
-+        : null,
-+    );
++    const marketSample = computed(() => {
++      if (!searchResult.value) return null;
++      const sample = summarizeMarketSample(
++        searchResult.value.total,
++        fetchResults.value,
++      );
++      return !loading.value || sample.status === "sample" ? sample : null;
++    });
 +    const marketMessage = computed(() => {
 +      if (!marketSample.value) return "";
 +      const { status, sellers } = marketSample.value;
@@ -2935,7 +2957,7 @@ index 13ed91b..8b6d2ef 100644
  
      const showBrowser = inject<(url: string) => void>("builtin-browser")!;
  
-@@ -199,7 +269,11 @@ export default defineComponent({
+@@ -199,7 +276,11 @@ export default defineComponent({
      function makeTradeLink() {
        return searchResult.value
          ? `https://${getTradeEndpoint()}/trade2/search/poe2/${props.filters.trade.league}/${searchResult.value.id}`
@@ -2948,7 +2970,7 @@ index 13ed91b..8b6d2ef 100644
      }
  
      // Shift Key Detection
-@@ -223,6 +297,7 @@ export default defineComponent({
+@@ -223,6 +304,7 @@ export default defineComponent({
      });
  
      onUnmounted(() => {
@@ -2956,7 +2978,7 @@ index 13ed91b..8b6d2ef 100644
        window.removeEventListener("keydown", handleKeyDown);
        window.removeEventListener("keyup", handleKeyUp);
      });
-@@ -230,18 +305,15 @@ export default defineComponent({
+@@ -230,18 +312,15 @@ export default defineComponent({
      return {
        t,
        list: searchResult,
@@ -3180,7 +3202,7 @@ index 0bcec46..c272e3b 100644
        gone: result.gone,
      };
 diff --git a/renderer/src/web/price-check/trade/trade-api.ts b/renderer/src/web/price-check/trade/trade-api.ts
-index fb2fbf1..745e751 100644
+index fb2fbf1..1dd4b85 100644
 --- a/renderer/src/web/price-check/trade/trade-api.ts
 +++ b/renderer/src/web/price-check/trade/trade-api.ts
 @@ -1,6 +1,6 @@
@@ -3209,7 +3231,7 @@ index fb2fbf1..745e751 100644
    const error = shallowRef<string | null>(null);
    const searchResult = shallowRef<SearchResult | null>(null);
    const fetchResults = shallowRef<PricingResult[]>([]);
-@@ -48,85 +52,78 @@ export function useTradeApi() {
+@@ -48,85 +52,104 @@ export function useTradeApi() {
      return out;
    });
  
@@ -3253,11 +3275,7 @@ index fb2fbf1..745e751 100644
 -        return;
 -      }
 -      searchResult.value = _searchResult;
-+      if (signal.aborted) return;
-+      searchResult.value = results;
-+      if (!results.result.length) return;
-+      loading.value = "listings";
- 
+-
 -      // first two req are parallel, then sequential on demand
 -      {
 -        const r1 =
@@ -3284,7 +3302,11 @@ index fb2fbf1..745e751 100644
 -            : Promise.resolve();
 -        await Promise.all([r1, r2]);
 -      }
--
++      if (signal.aborted) return;
++      searchResult.value = results;
++      if (!results.result.length) return;
++      loading.value = "listings";
+ 
 -      let fetched = 20;
 -      async function fetchMore(): Promise<void> {
 -        if (_searchId !== searchId) return;
@@ -3292,10 +3314,40 @@ index fb2fbf1..745e751 100644
 -        const totalNotGrouped = groupedResults.value.reduce(
 -          (len, res) => (res.listedTimes <= 2 ? len + 1 : len),
 -          0,
--        );
 +      const accountName = AppConfig().accountName;
 +      const available = Math.min(results.result.length, API_FETCH_LIMIT);
-+      for (let offset = 0; offset < available; offset += FETCH_BATCH_SIZE) {
++      const fetchBatch = (offset: number) =>
++        requestResults(
++          results.id,
++          results.result.slice(offset, offset + FETCH_BATCH_SIZE),
++          { accountName, signal },
+         );
++
++      // Start both initial batches through the shared rate limiter. Publish
++      // whichever arrives first, and keep trade search order as batches fill in.
++      const initialOffsets = [0, FETCH_BATCH_SIZE].filter(
++        (offset) => offset < available,
++      );
++      const initialBatches: PricingResult[][] = [];
++      const initialOutcomes = await Promise.allSettled(
++        initialOffsets.map(async (offset, index) => {
++          const listings = await fetchBatch(offset);
++          if (signal.aborted) return;
++          initialBatches[index] = listings;
++          fetchResults.value = initialBatches.flat();
++        }),
++      );
++      if (signal.aborted) return;
++      const failedBatch = initialOutcomes.find(
++        (outcome) => outcome.status === "rejected",
++      );
++      if (failedBatch) throw failedBatch.reason;
++
++      for (
++        let offset = INITIAL_RESULTS;
++        offset < available;
++        offset += FETCH_BATCH_SIZE
++      ) {
          if (
 -          (totalNotGrouped < MIN_NOT_GROUPED || totalGrouped < MIN_GROUPED) &&
 -          fetched < _searchResult.result.length &&
@@ -3311,17 +3363,12 @@ index fb2fbf1..745e751 100644
 -          fetched += 10;
 -          await fetchMore();
 -        }
-+          offset >= INITIAL_RESULTS &&
 +          groupedResults.value.length >= MIN_GROUPED &&
 +          groupedResults.value.filter((result) => result.listedTimes <= 2)
 +            .length >= MIN_NOT_GROUPED
 +        )
 +          break;
-+        const listings = await requestResults(
-+          results.id,
-+          results.result.slice(offset, offset + FETCH_BATCH_SIZE),
-+          { accountName, signal },
-+        );
++        const listings = await fetchBatch(offset);
 +        if (signal.aborted) return;
 +        fetchResults.value = [...fetchResults.value, ...listings];
        }

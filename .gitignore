@@ -1,3 +1,11 @@
 *.asar
 *.audit.json
 __pycache__/
+node_modules/
+*/dist/
+*.bin
+*.log
+.env.local
+.env.*.local
+.vitepress/cache/
+.vitepress/dist/

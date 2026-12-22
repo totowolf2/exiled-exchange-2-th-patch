@@ -1,25 +1,33 @@
-# Exiled Exchange 2 Thai patch
+# Exiled Exchange 2 TH
 
-แพตช์ตัวอ่านม็อดภาษาไทยสำหรับ Exiled Exchange 2 v1.0.104 บน Windows
+โปรแกรมเช็กราคา Path of Exile 2 สำหรับ Windows x64 พัฒนาต่อจาก Exiled Exchange 2 v1.0.104 โดยรวมตัวอ่านม็อดภาษาไทย ตัวกรองแนะนำตามหมวดอุปกรณ์ และคำแนะนำคราฟต์ที่อิงประกาศเทียบใน overlay
 
-สคริปต์เพิ่มรูปแบบสำหรับข้อความสกิลที่มีแท็กขนาดตัวอักษรและค่าม็อดที่มีเครื่องหมายบวก ข้ามรูปแบบที่ชนกับม็อดอื่น เพิ่มชื่อไทยของ Shrapnel Trap และสร้างดัชนีภาษาไทยใหม่ด้วยรูปแบบของ EE2
+## ติดตั้งและเช็กราคา
 
-## สร้างแพตช์
+1. เข้า [GitHub Releases](https://github.com/totowolf2/exiled-exchange-2-th-patch/releases/latest) ด้วยบัญชีที่เข้าถึง repo นี้ แล้วดาวน์โหลดไฟล์ `Exiled-Exchange-2-TH-Setup-1.0.104-x64.exe`
+2. ปิด EE2 ที่ใช้อยู่จากไอคอนถาดระบบก่อนเปิด **Exiled Exchange 2 TH** เพื่อให้คีย์ลัดทำงานกับแอปเดียว ตัวติดตั้งรุ่น TH ใช้ชื่อและโฟลเดอร์การตั้งค่าของตัวเอง โดยภาษาไทยเป็นค่าเริ่มต้น
+3. เปิด PoE2 แบบ Windowed หรือ Borderless แล้วชี้เมาส์ที่ไอเท็มและกด **Ctrl+D** หากต้องเปลี่ยนลีก ภาษา หรือคีย์ลัด ให้กด **Shift+Space** แล้วเปิดรูปเฟืองใน overlay
+4. ตัวกรองแนะนำเปิดให้อัตโนมัติ ปรับเงื่อนไขแล้วกด **Search** เพื่อค้นใหม่ ราคาประกาศแสดงใน overlay และปุ่ม **Trade** เปิดคำค้นเดียวกันบนเว็บ
 
-ใช้ Python 3 และไฟล์ app.asar เดิมจาก [EE2 v1.0.104](https://github.com/Kvan7/Exiled-Exchange-2/releases/tag/v1.0.104)
+ไฟล์ติดตั้งของ repo ยังไม่มีลายเซ็นดิจิทัล ตรวจ SHA-256 เทียบกับไฟล์ใน Release ได้ด้วย `Get-FileHash .\Exiled-Exchange-2-TH-Setup-1.0.104-x64.exe -Algorithm SHA256` ดาวน์โหลดรุ่น TH ถัดไปจากหน้า Releases เมื่อมีอัปเดต
 
-    python patch_th.py path/to/stock/app.asar app-th-patched.asar
+คำแนะนำคราฟต์จะแสดงเมื่อมีประกาศเทียบเพียงพอ ส่วนต่างที่แสดงอิงราคาตั้งขายก่อนหักต้นทุนคราฟต์ ดู [เงื่อนไขตัวกรองและคำแนะนำ](TRADE-PRESETS.md)
 
-สคริปต์ตรวจดัชนีเดิม ตรวจข้อมูลที่บรรจุในไฟล์ผลลัพธ์ และเขียนรายงาน app-th-patched.audit.json ควรทดสอบอีกครั้งก่อนใช้กับ EE2 รุ่นอื่น
+## บิลด์จากซอร์ส
 
-## ติดตั้งและย้อนกลับ
+ใช้ Windows x64, Git และ Node.js 24 พร้อม npm แล้วรันจากรากของ repo ใน PowerShell
 
-1. ปิด Exiled Exchange 2 จากไอคอนถาดระบบ
-2. สำรองไฟล์ app.asar จาก %LOCALAPPDATA%\Programs\Exiled Exchange 2\resources
-3. คัดลอก app-th-patched.asar ไปแทน app.asar แล้วเปิดโปรแกรมใหม่
+```powershell
+git clone https://github.com/totowolf2/exiled-exchange-2-th-patch.git
+cd exiled-exchange-2-th-patch
+.\build-windows.ps1
+```
 
-หากต้องการย้อนกลับ ให้ปิดโปรแกรมและคืนไฟล์สำรอง การอัปเดต EE2 อาจเขียนทับแพตช์นี้
+สคริปต์ลง dependencies ตาม lockfile รันชุดทดสอบ และสร้างตัวติดตั้งใน `main/dist/` ตัวบิลด์สร้างดัชนีจากข้อมูลภาษาไทยใน `renderer/public/data/th/`
 
-## ตัวกรองแนะนำ (ทดลอง)
+- `main/` เป็นโปรแกรม Electron สำหรับ Windows และการเชื่อมต่อกับ overlay
+- `renderer/` เป็น overlay ตัวอ่านไอเท็ม และส่วนเช็กราคา
+- `ipc/` เป็นสัญญาข้อมูลระหว่าง Electron กับ overlay
+- `dataParser/` เป็นเครื่องมือสำหรับเตรียมข้อมูลเกมและภาษา
 
-ดู [วิธีบิลด์และแผนตรวจรับ](TRADE-PRESETS.md) สำหรับแพตช์ซอร์ส EE2 v1.0.104
+ต้นฉบับ [Exiled Exchange 2 v1.0.104](https://github.com/Kvan7/Exiled-Exchange-2/releases/tag/v1.0.104) ใช้สัญญาอนุญาต [MIT](LICENSE) และมี [README ของโครงการต้นฉบับ](UPSTREAM.md)

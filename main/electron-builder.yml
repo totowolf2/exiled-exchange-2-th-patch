@@ -1,0 +1,39 @@
+publish: null
+appId: "com.totowolf2.exiled-exchange-2-th"
+productName: "Exiled Exchange 2 TH"
+npmRebuild: false
+toolsets:
+  appimage: 1.0.3
+artifactBuildCompleted: "build/apprun-patch.test.mjs"
+files:
+  - "package.json"
+  - from: ".."
+    to: "."
+    filter: ["LICENSE"]
+  - from: "dist"
+    to: "."
+    filter: ["main.js", "vision.js"]
+  - from: "../renderer/dist"
+    to: "."
+extraMetadata:
+  main: "main.js"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+win:
+  artifactName: "Exiled-Exchange-2-TH-Setup-${version}-${arch}.${ext}"
+  target:
+    - "nsis"
+linux:
+  target:
+    - "AppImage"
+mac:
+  target:
+    - target: "dmg"
+      arch:
+        - "universal"
+  identity: null
+  x64ArchFiles: "*"
+appImage:
+  executableArgs:
+    - "--sandbox"

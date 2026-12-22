@@ -1,6 +1,5 @@
 publish: null
 appId: "com.totowolf2.exiled-exchange-2-th"
-productName: "Exiled Exchange 2 TH"
 npmRebuild: false
 toolsets:
   appimage: 1.0.3
